@@ -101,6 +101,7 @@ Describe 'Missing and wrong values' {
     It 'fails on <Name>' -TestCases @(
         @{ Name = 'an IP range that is too small'; Cells = @{ L134 = '198.51.100.12' }; Text = '3 addresses for 4 hosts' }
         @{ Name = 'an IP range outside the subnet'; Cells = @{ L133 = '203.0.113.10'; L134 = '203.0.113.17' }; Text = 'outside 198.51.100.0/26' }
+        @{ Name = 'a TEP range that ends outside the subnet'; Cells = @{ L156 = '198.51.100.200' }; Text = 'outside 198.51.100.128/26' }
         @{ Name = 'a vmnic that is used twice'; Cells = @{ L242 = 'vmnic0' }; Text = 'used twice: vmnic0' }
         @{ Name = 'a password that is too short'; Cells = @{ L313 = 'Short-01!' }; Text = 'length 9; must be at least 15' }
     ) {
@@ -141,6 +142,12 @@ Describe 'Stretch spec' {
     It 'has the AZ2 hosts with their IDs from the workbook' {
         $spec.hostSpecs.hostName | Should -Be @(1..4 | ForEach-Object { "az2-esx0$_.example.com" })
         $spec.hostSpecs[3].id | Should -Be '00000000-0000-4000-8000-000000000004'
+    }
+    It 'keeps each host with its own ID when a host row is empty' {
+        $gap = Invoke-SpecScript -Changes @{ 'Configure Management Domain' = @{ D364 = ''; D430 = '' } } -Parameters @{ Task = 'Stretch' }
+        $hosts = (Read-Json $gap.StretchSpec).clusterUpdateSpec.clusterStretchSpec.hostSpecs
+        $hosts.hostName | Should -Be @('az2-esx01.example.com', 'az2-esx03.example.com', 'az2-esx04.example.com')
+        $hosts.id | Should -Be @(1, 3, 4 | ForEach-Object { "00000000-0000-4000-8000-00000000000$_" })
     }
     It 'has the witness and the AZ2 TEP pool' {
         $spec.witnessSpec.fqdn | Should -Be 'witness01.example.com'
