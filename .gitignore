@@ -1,3 +1,6 @@
 # Generated specs and filled-in workbooks can contain passwords and environment details
 vcf-specs/
 *.xlsx
+# Own firewall rules can contain addresses, and the previous port list is only a local copy
+firewall/custom-firewall-rules.json
+firewall/*.previous.json

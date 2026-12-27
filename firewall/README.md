@@ -4,6 +4,24 @@
 
 The ports come from [VMware Ports and Protocols](https://ports.broadcom.com/) for VCF 9.1 (exact product selection in `source.url`, retrieved 2026-12-27). Each rule keeps the Broadcom `id`. Broadcom's service descriptions are not copied. The conditions and the mapping to the workbook are our own interpretation, not Broadcom's.
 
+`Update-VcfFirewallRules.ps1` in the folder above updates the file. It replaces the fields that come from Broadcom (`product` up to `purpose` in the table below) and keeps the rest. Changes you make by hand to Broadcom's fields are lost at the next update, so put them in `custom-firewall-rules.json`.
+
+## Own rules and corrections
+
+Copy `custom-firewall-rules.example.json` to `custom-firewall-rules.json` and change it. `New-VcfFirewallOverview.ps1` reads it together with the port list. Git ignores the file, because it can contain addresses of your environment.
+
+| Part | Use |
+|---|---|
+| `endpoints` | An `address` (or a list) for a source or destination: your own, or one from the port list that is not in the workbook, such as `Management Workstations`. It replaces the workbook address in every domain |
+| `rules` | Your own rules: `source`, `destination`, `ports` and `protocols`, and optionally `purpose`, `condition` and `note`. Without a `condition` the rule always applies |
+| `corrections` | Changes to a rule from the port list, by `id`: the new value of a field, or `"exclude": true` to leave the rule out. `reason` is for yourself |
+
+The ids are in the column Rule IDs of the overview. The update names the corrections of rules that Broadcom changed or removed.
+
+## Review after an update
+
+Search the port list for `Review:`. Check the `condition` of the rule and, for a new endpoint, its `type` and `addressKeys`. Then remove the note, and for an endpoint also `verify`. As long as the note is there, the overview gives the rule the status Check. An update keeps your changes to these fields.
+
 ## Rule
 
 | Field | Meaning |
