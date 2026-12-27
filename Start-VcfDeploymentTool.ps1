@@ -10,16 +10,22 @@
       Firewall rules      Update-VcfFirewallRules.ps1
 
     After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
-    and every script also works without it. Works in Windows PowerShell 5.1 and PowerShell 7.
+    and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
 
 .EXAMPLE
     .\Start-VcfDeploymentTool.ps1
 
 .NOTES
-    Version 1.0
+    Version 1.1
+
+    Change history:
+      1.1  Tab completes paths.
+      1.0  First version.
 #>
 [CmdletBinding()]
 param()
+
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Read-Path.ps1')
 
 function Read-Answer([string]$Question, [string]$Default) {
     $answer = Read-Host $(if ($Default) { "$Question [$Default]" } else { $Question })
@@ -27,10 +33,10 @@ function Read-Answer([string]$Question, [string]$Default) {
     return $answer.Trim()
 }
 
-function Read-ExistingFile([string]$Question, [string]$Default) {
-    # Asks until the file exists. Accepts a path in quotes, as Windows copies it.
+function Read-ExistingFile([string]$Question, [string]$Default, [string]$Extension) {
+    # Asks until the file exists.
     while ($true) {
-        $path = (Read-Answer $Question $Default).Trim('"', "'")
+        $path = Read-Path $Question $Default $Extension
         if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
         Write-Host "  Not found: $path" -ForegroundColor Red
     }
@@ -39,7 +45,7 @@ function Read-ExistingFile([string]$Question, [string]$Default) {
 function Read-Workbook {
     # Suggests the newest workbook in the current folder.
     $newest = Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    return Read-ExistingFile 'Workbook (.xlsx)' $newest.Name
+    return Read-ExistingFile 'Workbook (.xlsx)' $newest.Name '.xlsx'
 }
 
 function Format-CommandLine([string]$Script, $Parameters) {
@@ -66,7 +72,7 @@ $Tasks = @(@(
         Script = 'New-VcfFirewallOverview.ps1'
         Input = {
             $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
-            $folder = Read-Answer 'Output folder' '.\vcf-specs'
+            $folder = Read-Path 'Output folder' '.\vcf-specs'
             if ($folder -ne '.\vcf-specs') { $parameters.OutputFolder = $folder }
             $products = @((Read-Answer 'Extra products, for example products_dsm, products_vdefend (Enter = as in the workbook)') -split '[,\s]+' | Where-Object { $_ })
             if ($products) { $parameters.IncludeProduct = $products }
@@ -85,8 +91,8 @@ $Tasks = @(@(
             switch ($choice) {
                 '1' { [ordered]@{} }
                 '2' { [ordered]@{ WhatIf = $true } }
-                '3' { [ordered]@{ InputPath = Read-ExistingFile 'Saved list' } }
-                '4' { [ordered]@{ SavePath = (Read-Answer 'Save as' '.\broadcom-ports.json').Trim('"', "'") } }
+                '3' { [ordered]@{ InputPath = Read-ExistingFile 'Saved list' '' '.json' } }
+                '4' { [ordered]@{ SavePath = Read-Path 'Save as' '.\broadcom-ports.json' '.json' } }
             }
         }
     }

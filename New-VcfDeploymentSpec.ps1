@@ -160,9 +160,10 @@
     Before bring-up: reads the ESX thumbprints, checks DNS and validates the installer spec.
 
 .NOTES
-    Version 1.2.1 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.2.2 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
     Change history:
+      1.2.2  -Menu: Tab completes the workbook and the output folder (with lib\Read-Path.ps1); a path in quotes works.
       1.2.1  Stretch spec: host IDs from the workbook are matched by host number, so an empty row between the AZ2
              hosts no longer shifts them. The TEP range check also looks at the end address.
              Script renamed from New-VcfSpecsFromWorkbook.ps1 to New-VcfDeploymentSpec.ps1.
@@ -215,20 +216,24 @@ param(
     [int]$TimeoutSeconds = 10
 )
 
-$ScriptVersion = '1.2.1'
+$ScriptVersion = '1.2.2'
 $Script:Cmdlet = $PSCmdlet
 
 function Show-VcfMenu {
     # Asks the questions, shows the equivalent command line, then runs the script with those parameters.
     $ask = { param($q, $def) $a = Read-Host $(if ($def) { "$q [$def]" } else { $q }); if ([string]::IsNullOrWhiteSpace($a)) { $def } else { $a.Trim() } }
+    # Completion with Tab comes from a separate file. Without it, for example when only this script is copied, the menu still works.
+    $pathReader = Join-Path (Join-Path $PSScriptRoot 'lib') 'Read-Path.ps1'
+    if (Test-Path -LiteralPath $pathReader) { . $pathReader; $askPath = { param($q, $def, $ext) Read-Path $q $def $ext } }
+    else { $askPath = { param($q, $def) "$(& $ask $q $def)".Trim('"', "'") } }
     $yes = { param($q, $def) $a = Read-Host ('{0} ({1})' -f $q, $(if ($def) { 'Y/n' } else { 'y/N' })); if ([string]::IsNullOrWhiteSpace($a)) { [bool]$def } else { $a.Trim() -match '^(y|yes|j|ja)$' } }
     Write-Host ''
     Write-Host "VCF spec builder $ScriptVersion - guided start" -ForegroundColor Cyan
-    Write-Host 'Press Enter to accept the value in brackets.' -ForegroundColor DarkGray
+    Write-Host 'Press Enter to accept the value in brackets. Press Tab to complete a path.' -ForegroundColor DarkGray
     $defWb = Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $wb = $null
     while (-not $wb) {
-        $wb = & $ask 'Workbook (.xlsx)' $(if ($defWb) { $defWb.Name } else { '' })
+        $wb = & $askPath 'Workbook (.xlsx)' $(if ($defWb) { $defWb.Name } else { '' }) '.xlsx'
         if (-not $wb -or -not (Test-Path -LiteralPath $wb)) { Write-Host "  Not found: $wb" -ForegroundColor Red; $wb = $null }
     }
     Write-Host ''
@@ -257,7 +262,7 @@ function Show-VcfMenu {
         $tz = & $ask 'Overlay transport zone name' 'overlay-tz-mgmt-nsxt'
         if ($tz -ne 'overlay-tz-mgmt-nsxt') { $p.OverlayTransportZoneName = $tz }
     }
-    $out = & $ask 'Output folder' '.\vcf-specs'; if ($out -ne '.\vcf-specs') { $p.OutputFolder = $out }
+    $out = & $askPath 'Output folder' '.\vcf-specs'; if ($out -ne '.\vcf-specs') { $p.OutputFolder = $out }
     if (& $yes 'Overwrite the files of an earlier run? No = a new subfolder for every run' $false) { $p.Overwrite = $true }
     if (& $yes 'Also write copies without passwords?' $false) { $p.RedactPasswords = $true }
     $cmd = '.\' + (Split-Path $PSCommandPath -Leaf)

@@ -7,12 +7,12 @@ BeforeAll {
 
     function Invoke-StartMenu {
         # Gives the answers one by one and returns the text on screen. Fails when the menu asks more than expected.
-        param([string[]]$Answers, [string]$Folder = $Fake)
+        param([string[]]$Answers)
         $AnswerQueue = New-Object System.Collections.Generic.Queue[string]
         foreach ($a in $Answers) { $AnswerQueue.Enqueue($a) }
         Mock Read-Host { if (-not $AnswerQueue.Count) { throw "Unexpected question: $Prompt" }; $AnswerQueue.Dequeue() }
         Push-Location $Work
-        try { & (Join-Path $Folder 'Start-VcfDeploymentTool.ps1') 6>&1 | Out-String -Width 500 } finally { Pop-Location }
+        try { & (Join-Path $Fake 'Start-VcfDeploymentTool.ps1') 6>&1 | Out-String -Width 500 } finally { Pop-Location }
         $AnswerQueue.Count | Should -Be 0 -Because 'every answer should be used'
     }
     function Get-Call { if (Test-Path "$Fake/calls.json") { Get-Content "$Fake/calls.json" | ForEach-Object { $_ | ConvertFrom-Json } } }
@@ -24,6 +24,9 @@ Describe 'Start menu' {
         $Work = Join-Path $Fake 'work'
         [void](New-Item -ItemType Directory -Path $Work)
         Copy-Item (Join-Path $Root 'Start-VcfDeploymentTool.ps1') $Fake
+        [void](New-Item -ItemType Directory -Path (Join-Path $Fake 'lib'))
+        # Read-Host instead of single keys, also when the tests run in a real console
+        Set-Content (Join-Path (Join-Path $Fake 'lib') 'Read-Path.ps1') ((Get-Content (Join-Path (Join-Path $Root 'lib') 'Read-Path.ps1') -Raw) + "`nfunction Test-KeyInput { `$false }")
         $record = '$PSBoundParameters.Script = $MyInvocation.MyCommand.Name; Add-Content "$PSScriptRoot/calls.json" ($PSBoundParameters | ConvertTo-Json -Compress); "RESULT OBJECT"'
         Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
         Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct)`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
@@ -109,9 +112,10 @@ Describe 'Start menu' {
     Context 'With the real scripts' {
         It 'builds the installer JSON through the guided start' {
             Remove-Item (Join-Path $Work 'pnp.xlsx')
+            Copy-Item (Join-Path $Root 'New-VcfDeploymentSpec.ps1') $Fake -Force
             New-TestWorkbook -Path (Join-Path $Work 'pnp.xlsx') -Changes @{}
             # Workbook, task 1, no connection, transport zone, output folder, overwrite, copies without passwords, run
-            $screen = Invoke-StartMenu '1', '', '1', 'n', '', '', '', '', 'y', 'q' -Folder $Root
+            $screen = Invoke-StartMenu '1', '', '1', 'n', '', '', '', '', 'y', 'q'
             $screen | Should -Not -Match 'stopped:'
             @(Get-ChildItem (Join-Path $Work 'vcf-specs') -Recurse -Filter '*.json').Count | Should -Be 1
         }
