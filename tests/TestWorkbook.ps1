@@ -260,6 +260,12 @@ function New-TestWorkbook {
         }
     }
     foreach ($name in $Changes.Keys) { foreach ($ref in $Changes[$name].Keys) { $sheets[$name][$ref] = $Changes[$name][$ref] } }
+    Write-TestWorkbook -Path $Path -Sheets $sheets
+}
+
+function Write-TestWorkbook {
+    # Writes sheets, as ordered hashtables of cell and text, to an .xlsx. -Names are defined names: name = 'Sheet'!$A$1.
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Sheets, [hashtable]$Names = @{})
 
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -284,7 +290,9 @@ function New-TestWorkbook {
         }
         $files["xl/worksheets/sheet$n.xml"] = "<worksheet xmlns=""$main""><sheetData>$rows</sheetData></worksheet>"
     }
-    $files['xl/workbook.xml'] = "<workbook xmlns=""$main"" xmlns:r=""$rel""><sheets>$sheetXml</sheets></workbook>"
+    $nameXml = -join ($Names.Keys | ForEach-Object { '<definedName name="{0}">{1}</definedName>' -f $_, (& $escape $Names[$_]) })
+    if ($nameXml) { $nameXml = "<definedNames>$nameXml</definedNames>" }
+    $files['xl/workbook.xml'] = "<workbook xmlns=""$main"" xmlns:r=""$rel""><sheets>$sheetXml</sheets>$nameXml</workbook>"
     $files['xl/_rels/workbook.xml.rels'] = "<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships"">$relXml</Relationships>"
     $files['xl/sharedStrings.xml'] = "<sst xmlns=""$main"">$(-join $shared)</sst>"
 
