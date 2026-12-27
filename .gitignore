@@ -1,0 +1,3 @@
+# Generated specs and filled-in workbooks can contain passwords and environment details
+vcf-specs/
+*.xlsx
