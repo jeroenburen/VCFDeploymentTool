@@ -21,7 +21,7 @@
 .\Start-VcfDeploymentTool.ps1
 ```
 
-The menu asks only for the input the chosen task needs, shows the command line for next time and returns to the menu when the task is done. To run the scripts without the menu:
+The menu asks only for the input the chosen task needs, shows the command line for next time and returns to the menu when the task is done. Press Tab to complete a path, and Shift+Tab to go back. To run the scripts without the menu:
 
 ```powershell
 # Guided start for the JSON files only
