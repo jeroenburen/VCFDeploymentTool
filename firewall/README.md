@@ -40,18 +40,18 @@ Search the port list for `Review:`. Check the `condition` of the rule and, for a
 
 A rule applies when all of these hold:
 
-- `allProducts`: every key is `Included` on the workbook sheet 'VCF ACL Summary'
-- `anyProducts`: at least one key is `Included`
+- `allProducts`: every product is deployed, according to the visible sheets of the workbook or `-IncludeProduct`
+- `anyProducts`: at least one product is deployed
 - `flags`: every key is `true`
 - `when`: a feature the workbook has no switch for, in words. Someone has to decide this
 
-`workbook.productKeys` lists all product keys with their cell. `ownRules` is 0 for products without rules of their own.
+`workbook.productKeys` lists all product keys. `ownRules` is 0 for products without rules of their own.
 
 ## Endpoint
 
 | `type` | Meaning |
 |---|---|
-| `workbook` | Address is in the workbook: `addressKeys` (keys on 'VCF ACL Summary', per `mgmt`, `wld` or `shared`) or `workbookNames` (named ranges elsewhere in the workbook) |
+| `workbook` | Address is in the workbook: `addressKeys` (keys that the script links to input cells, per `mgmt`, `wld` or `shared`) or `workbookNames` (cell names in the workbook) |
 | `manual` | Part of VCF, but the address is not mapped to the workbook |
 | `external` | Outside VCF, such as Active Directory, management workstations or an internet address |
 | `cluster`, `loopback` | Internal, no address needed |
@@ -61,5 +61,5 @@ A rule applies when all of these hold:
 ## Good to know
 
 - The same source, destination and port can occur under several products or releases. Merge them in the overview.
-- The cell for `condition_active_directory` (B43) is always `false`, because its formula searches for text that the drop-down does not offer. Test the named range `flt_vidb_identity_provider_chosen` for `AD/LDAP` instead.
-- For a stretched cluster, the ACL sheet has no addresses of the second availability zone.
+- `condition_active_directory` is true when the cell `flt_vidb_identity_provider_chosen` is `AD/LDAP`.
+- For a stretched cluster, the script adds the addresses of the second availability zone. The keys have only the first.

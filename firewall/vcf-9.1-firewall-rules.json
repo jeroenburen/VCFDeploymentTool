@@ -8,154 +8,125 @@
     "ruleCount": 1257
   },
   "workbook": {
-    "sheet": "VCF ACL Summary",
     "productKeys": {
       "products_sddc_manager": {
-        "cell": "B4",
         "ownRules": 106,
         "usedInConditions": 109
       },
       "products_vcf_ms": {
-        "cell": "B5",
         "ownRules": 27,
         "usedInConditions": 92
       },
       "products_vcenter": {
-        "cell": "B6",
         "ownRules": 211,
         "usedInConditions": 274
       },
       "products_esxi": {
-        "cell": "B7",
         "ownRules": 91,
         "usedInConditions": 166
       },
       "products_nsx_manager": {
-        "cell": "B8",
         "ownRules": 59,
         "usedInConditions": 87
       },
       "products_vsan": {
-        "cell": "B11",
         "ownRules": 58,
         "usedInConditions": 59
       },
       "products_mgmt_nsx_edge": {
-        "cell": "B12",
         "ownRules": 0,
         "usedInConditions": 29
       },
       "products_wld_nsx_edge": {
-        "cell": "B13",
         "ownRules": 0,
         "usedInConditions": 29
       },
       "products_avi_load_balancer": {
-        "cell": "B14",
         "ownRules": 42,
         "usedInConditions": 44
       },
       "products_vcf_operations": {
-        "cell": "B15",
         "ownRules": 91,
         "usedInConditions": 126
       },
       "products_vcf_automation": {
-        "cell": "B16",
         "ownRules": 25,
         "usedInConditions": 35
       },
       "products_vcf_ops_logs": {
-        "cell": "B17",
         "ownRules": 70,
         "usedInConditions": 86
       },
       "products_vcf_realtime_analytics": {
-        "cell": "B18",
         "ownRules": 0,
         "usedInConditions": 0
       },
       "products_vcf_ops_networks": {
-        "cell": "B19",
         "ownRules": 147,
         "usedInConditions": 151
       },
       "products_vcf_vidb": {
-        "cell": "B20",
         "ownRules": 26,
         "usedInConditions": 30
       },
       "products_vks": {
-        "cell": "B21",
         "ownRules": 0,
         "usedInConditions": 147
       },
       "products_nsx_vna": {
-        "cell": "B22",
         "ownRules": 0,
         "usedInConditions": 0
       },
       "products_nsx_vpc": {
-        "cell": "B23",
         "ownRules": 0,
         "usedInConditions": 0
       },
       "products_hcx": {
-        "cell": "B158",
         "ownRules": 73,
         "usedInConditions": 76
       },
       "products_vdefend": {
-        "cell": "B159",
         "ownRules": 100,
         "usedInConditions": 100
       },
       "products_live_recovery": {
-        "cell": "B160",
         "ownRules": 53,
         "usedInConditions": 61
       },
       "products_dsm": {
-        "cell": "B161",
         "ownRules": 59,
         "usedInConditions": 60
       },
       "products_harbor": {
-        "cell": "B162",
         "ownRules": 0,
         "usedInConditions": 0
       },
       "products_private_ai": {
-        "cell": "B163",
         "ownRules": 19,
         "usedInConditions": 19
       },
       "products_content_library": {
-        "cell": "B164",
         "ownRules": 0,
         "usedInConditions": 0
       },
       "products_vcf_ops_ca": {
-        "cell": "B165",
         "ownRules": 0,
         "usedInConditions": 0
       },
       "products_tkg": {
-        "cell": "B166",
         "ownRules": 0,
         "usedInConditions": 0
       }
     },
     "flags": {
       "condition_nsx_federation": {
-        "cell": "B39"
+        "note": "mgmt_nsxt_federation_result or wld_nsxt_federation_result is Included."
       },
       "condition_vsan_witness": {
-        "cell": "B38"
+        "note": "The cluster is stretched, or the FQDN of the witness is filled in."
       },
       "condition_active_directory": {
-        "cell": "B43",
-        "note": "The formula searches for 'Active Directory', but the drop-down behind flt_vidb_identity_provider_chosen only offers 'AD/LDAP' and 'Open LDAP', so the cell is always false. Test that named range for 'AD/LDAP' instead."
+        "note": "flt_vidb_identity_provider_chosen is AD/LDAP. A question when flt_vidb_result is not Included."
       }
     }
   },
@@ -172,7 +143,7 @@
     "Antrea Interworking Pod": {"type": "manual", "product": "products_vks"},
     "Application Clients": {"type": "external"},
     "Arista switch": {"type": "external"},
-    "Avi Controller": {"type": "workbook", "product": "products_avi_load_balancer", "addressKeys": {"mgmt": ["ip_mgmt_avilb", "ip_mgmt_avilb_mgra", "ip_mgmt_avilb_mgrb", "ip_mgmt_avilb_mgrc"], "wld": ["fqdn_wld_avilb"]}, "workbookNames": ["wld_avilb_ip", "wld_avilb_mgra_ip", "wld_avilb_mgrb_ip", "wld_avilb_mgrc_ip"], "note": "The ACL sheet has only the FQDN for the workload domain; the named ranges hold the addresses."},
+    "Avi Controller": {"type": "workbook", "product": "products_avi_load_balancer", "addressKeys": {"mgmt": ["ip_mgmt_avilb", "ip_mgmt_avilb_mgra", "ip_mgmt_avilb_mgrb", "ip_mgmt_avilb_mgrc"], "wld": ["fqdn_wld_avilb"]}, "workbookNames": ["wld_avilb_ip", "wld_avilb_mgra_ip", "wld_avilb_mgrb_ip", "wld_avilb_mgrc_ip"]},
     "Avi Operations": {"type": "manual", "product": "products_avi_load_balancer"},
     "Avi Service Engine": {"type": "manual", "product": "products_avi_load_balancer"},
     "Avi VIP (Service Engine Data interface)": {"type": "manual", "product": "products_avi_load_balancer"},
@@ -222,7 +193,7 @@
     "ESX host of the target site": {"type": "manual", "product": "products_esxi"},
     "ESX iSCSI IP addresses": {"type": "manual", "product": "products_esxi"},
     "ESX vMotion IP addresses": {"type": "workbook", "product": "products_esxi", "addressKeys": {"mgmt": ["ip_mgmt_vmotion_pool_start", "ip_mgmt_vmotion_pool_end", "subnet_mgmt_vmotion"], "wld": ["ip_wld_vmotion_pool_start", "ip_wld_vmotion_pool_end", "subnet_wld_vmotion"]}},
-    "ESX vSAN IP addresses": {"type": "workbook", "product": "products_vsan", "addressKeys": {"mgmt": ["ip_mgmt_vsan_pool_start", "ip_mgmt_vsan_pool_end", "subnet_mgmt_vsan"], "wld": ["ip_wld_vsan_pool_start", "ip_wld_vsan_pool_end"]}, "note": "The ACL sheet has no vSAN subnet key for the workload domain. The workload pool cells hold the principal storage pool, which can be a protocol other than vSAN."},
+    "ESX vSAN IP addresses": {"type": "workbook", "product": "products_vsan", "addressKeys": {"mgmt": ["ip_mgmt_vsan_pool_start", "ip_mgmt_vsan_pool_end", "subnet_mgmt_vsan"], "wld": ["ip_wld_vsan_pool_start", "ip_wld_vsan_pool_end"]}, "note": "The pool cells of the workload domain hold the principal storage pool, which can be a protocol other than vSAN."},
     "ESXi": {"type": "workbook", "product": "products_esxi", "addressKeys": {"mgmt": ["ip_mgmt_esxi_hosts", "subnet_mgmt_esxi_mgmt"], "wld": ["ip_wld_esxi_hosts", "subnet_wld_esxi_mgmt"]}},
     "ESXi Management IP addresses": {"type": "workbook", "product": "products_esxi", "addressKeys": {"mgmt": ["ip_mgmt_esxi_hosts", "subnet_mgmt_esxi_mgmt"], "wld": ["ip_wld_esxi_hosts", "subnet_wld_esxi_mgmt"]}},
     "ESXi host (intra-site only) on target site": {"type": "manual", "product": "products_esxi"},
@@ -238,15 +209,15 @@
     "F5 BIG-IP": {"type": "external"},
     "FBBR Target Address": {"type": "external"},
     "Fortinet FortiManager": {"type": "external"},
-    "GENEVE RTEP": {"type": "workbook", "workbookNames": ["mgmt_az1_rtep_overlay_cidr", "input_wld_az1_rtep_overlay_cidr"], "note": "RTEP networks are outside the ACL sheet; read them by named range."},
+    "GENEVE RTEP": {"type": "workbook", "workbookNames": ["mgmt_az1_rtep_overlay_cidr", "input_wld_az1_rtep_overlay_cidr"], "note": "Read by cell name."},
     "Google Cloud NSX Manager": {"type": "external"},
     "Guest Cluster Cluster Network IP": {"type": "cluster", "product": "products_vks"},
     "Guest Cluster Control Plane Node": {"type": "manual", "product": "products_vks"},
     "Guest Cluster Node": {"type": "manual", "product": "products_vks"},
     "Guest Cluster Node (CP + Worker)": {"type": "manual", "product": "products_vks"},
     "Guest Cluster Node IP": {"type": "cluster", "product": "products_vks"},
-    "HCX": {"type": "workbook", "product": "products_hcx", "workbookNames": ["input_mgmt_hcx_ip", "input_mgmt_hcx_fqdn", "input_wld_hcx_ip", "input_wld_hcx_fqdn"], "note": "Outside the ACL sheet; read by named range."},
-    "HCX Manager": {"type": "workbook", "product": "products_hcx", "workbookNames": ["input_mgmt_hcx_ip", "input_mgmt_hcx_fqdn", "input_wld_hcx_ip", "input_wld_hcx_fqdn"], "note": "Outside the ACL sheet; read by named range."},
+    "HCX": {"type": "workbook", "product": "products_hcx", "workbookNames": ["input_mgmt_hcx_ip", "input_mgmt_hcx_fqdn", "input_wld_hcx_ip", "input_wld_hcx_fqdn"], "note": "Read by cell name."},
+    "HCX Manager": {"type": "workbook", "product": "products_hcx", "workbookNames": ["input_mgmt_hcx_ip", "input_mgmt_hcx_fqdn", "input_wld_hcx_ip", "input_wld_hcx_fqdn"], "note": "Read by cell name."},
     "HCX Manager (Cloud)": {"type": "manual", "product": "products_hcx"},
     "HCX Manager (Cloud/Destination)": {"type": "manual", "product": "products_hcx"},
     "HCX Manager (Connector/Source)": {"type": "manual", "product": "products_hcx"},
@@ -286,9 +257,9 @@
     "Local ESXi host (intra-site)": {"type": "workbook", "product": "products_esxi", "addressKeys": {"mgmt": ["ip_mgmt_esxi_hosts", "subnet_mgmt_esxi_mgmt"], "wld": ["ip_wld_esxi_hosts", "subnet_wld_esxi_mgmt"]}},
     "Local Protection and Recovery Appliance": {"type": "manual", "product": "products_live_recovery"},
     "Local Protection and Recovery Proxy appliance": {"type": "manual", "product": "products_live_recovery"},
-    "Local and Remote vCenter Server": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}, "note": "The remote vCenter Server is not in the ACL sheet; add it by hand.", "verify": true},
-    "Local and remote vCenter Server or all vCenter Server instances in Enhanced Linked Mode with a registered vSphere Replication": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}, "note": "The remote vCenter Server is not in the ACL sheet; add it by hand.", "verify": true},
-    "Local and remote vCenter Servers": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}, "note": "The remote vCenter Server is not in the ACL sheet; add it by hand.", "verify": true},
+    "Local and Remote vCenter Server": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}, "note": "The remote vCenter Server is not in the workbook; add it by hand.", "verify": true},
+    "Local and remote vCenter Server or all vCenter Server instances in Enhanced Linked Mode with a registered vSphere Replication": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}, "note": "The remote vCenter Server is not in the workbook; add it by hand.", "verify": true},
+    "Local and remote vCenter Servers": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}, "note": "The remote vCenter Server is not in the workbook; add it by hand.", "verify": true},
     "Local vCenter Server": {"type": "workbook", "product": "products_vcenter", "addressKeys": {"mgmt": ["ip_mgmt_vc"], "wld": ["ip_wld_vc"]}},
     "Local vSphere Replication Management service in Protection and Recovery appliance": {"type": "manual", "product": "products_live_recovery"},
     "Localhost": {"type": "loopback"},
@@ -308,7 +279,7 @@
     "NSX Autonomous Edge Nodes": {"type": "manual", "product": "products_nsx_manager"},
     "NSX Edge / Host": {"type": "workbook", "product": "products_esxi", "addressKeys": {"mgmt": ["ip_mgmt_nsx_en1", "ip_mgmt_nsx_en2", "ip_mgmt_esxi_hosts", "subnet_mgmt_esxi_mgmt"], "wld": ["ip_wld_nsx_en1", "ip_wld_nsx_en2", "ip_wld_esxi_hosts", "subnet_wld_esxi_mgmt"]}, "note": "Edge addresses apply only where Edge nodes are deployed."},
     "NSX Edge nodes": {"type": "workbook", "addressKeys": {"mgmt": ["ip_mgmt_nsx_en1", "ip_mgmt_nsx_en2"], "wld": ["ip_wld_nsx_en1", "ip_wld_nsx_en2"]}},
-    "NSX Global Manager": {"type": "workbook", "product": "products_nsx_manager", "addressKeys": {"mgmt": ["ip_mgmt_nsxt_gm_vip"], "wld": ["ip_wld_nsxt_gm_vip"]}, "note": "The ACL sheet has the cluster VIP only, not the node addresses."},
+    "NSX Global Manager": {"type": "workbook", "product": "products_nsx_manager", "addressKeys": {"mgmt": ["ip_mgmt_nsxt_gm_vip"], "wld": ["ip_wld_nsxt_gm_vip"]}, "note": "The workbook has the cluster VIP only, not the node addresses."},
     "NSX Local Manager": {"type": "workbook", "product": "products_nsx_manager", "addressKeys": {"mgmt": ["ip_mgmt_nsxt_vip", "ip_mgmt_nsxt_mgra", "ip_mgmt_nsxt_mgrb", "ip_mgmt_nsxt_mgrc"], "wld": ["ip_wld_nsxt_vip", "ip_wld_nsxt_mgra", "ip_wld_nsxt_mgrb", "ip_wld_nsxt_mgrc"]}},
     "NSX Manager": {"type": "workbook", "product": "products_nsx_manager", "addressKeys": {"mgmt": ["ip_mgmt_nsxt_vip", "ip_mgmt_nsxt_mgra", "ip_mgmt_nsxt_mgrb", "ip_mgmt_nsxt_mgrc"], "wld": ["ip_wld_nsxt_vip", "ip_wld_nsxt_mgra", "ip_wld_nsxt_mgrb", "ip_wld_nsxt_mgrc"]}},
     "NSX Managers / Proxy to NSX Managers": {"type": "workbook", "product": "products_nsx_manager", "addressKeys": {"mgmt": ["ip_mgmt_nsxt_vip", "ip_mgmt_nsxt_mgra", "ip_mgmt_nsxt_mgrb", "ip_mgmt_nsxt_mgrc"], "wld": ["ip_wld_nsxt_vip", "ip_wld_nsxt_mgra", "ip_wld_nsxt_mgrb", "ip_wld_nsxt_mgrc"]}},
@@ -373,10 +344,10 @@
     "Site Recovery UI client": {"type": "external"},
     "Software Depot": {"type": "manual", "product": "products_vcf_ms"},
     "Source IX/NE UDP Port Range 4500-4628": {"type": "manual", "product": "products_hcx"},
-    "Supervisor (VKS) Management IP address": {"type": "workbook", "product": "products_vks", "addressKeys": {"mgmt": ["fqdn_mgmt_supvr_api"], "wld": ["fqdn_wld_supvr_api"]}, "note": "The ACL sheet has the API server FQDN only."},
+    "Supervisor (VKS) Management IP address": {"type": "workbook", "product": "products_vks", "addressKeys": {"mgmt": ["fqdn_mgmt_supvr_api"], "wld": ["fqdn_wld_supvr_api"]}, "note": "The workbook has the API server FQDN only."},
     "Supervisor (internal/loopback)": {"type": "loopback"},
     "Supervisor Control Plane Cluster Network IP address": {"type": "cluster", "product": "products_vks"},
-    "Supervisor Control Plane Management Network IP address": {"type": "workbook", "product": "products_vks", "addressKeys": {"mgmt": ["fqdn_mgmt_supvr_api"], "wld": ["fqdn_wld_supvr_api"]}, "note": "The ACL sheet has the API server FQDN only."},
+    "Supervisor Control Plane Management Network IP address": {"type": "workbook", "product": "products_vks", "addressKeys": {"mgmt": ["fqdn_mgmt_supvr_api"], "wld": ["fqdn_wld_supvr_api"]}, "note": "The workbook has the API server FQDN only."},
     "Supervisor LoadBalancer Transit Network": {"type": "manual", "product": "products_vks"},
     "Supervisor Primary Workload Network CIDR": {"type": "manual", "product": "products_vks"},
     "Syslog Servers": {"type": "external"},
@@ -401,9 +372,9 @@
     "VCF Automation": {"type": "workbook", "product": "products_vcf_automation", "addressKeys": {"shared": ["ip_vcfa_vip", "ip_vcfa_sr", "ip_vcfa_pool_start", "ip_vcfa_pool_end"]}},
     "VCF Automation Management IP address": {"type": "workbook", "product": "products_vcf_automation", "addressKeys": {"shared": ["ip_vcfa_vip", "ip_vcfa_sr", "ip_vcfa_pool_start", "ip_vcfa_pool_end"]}},
     "VCF Identity Broker": {"type": "workbook", "product": "products_vcf_vidb", "addressKeys": {"shared": ["ip_vidb_vip"]}},
-    "VCF Installer": {"type": "workbook", "workbookNames": ["input_vcf_installer_ip", "input_vcf_installer_fqdn"], "note": "Outside the ACL sheet; read by named range. Needed during deployment only."},
+    "VCF Installer": {"type": "workbook", "workbookNames": ["input_vcf_installer_ip", "input_vcf_installer_fqdn"], "note": "Read by cell name. Needed during deployment only."},
     "VCF Installer (internal/loopback)": {"type": "loopback"},
-    "VCF Installer Management IP address": {"type": "workbook", "workbookNames": ["input_vcf_installer_ip", "input_vcf_installer_fqdn"], "note": "Outside the ACL sheet; read by named range. Needed during deployment only."},
+    "VCF Installer Management IP address": {"type": "workbook", "workbookNames": ["input_vcf_installer_ip", "input_vcf_installer_fqdn"], "note": "Read by cell name. Needed during deployment only."},
     "VCF Live Cyber Recovery Connector address": {"type": "manual", "product": "products_live_recovery"},
     "VCF Management Services Platform IP address": {"type": "workbook", "product": "products_vcf_ms", "addressKeys": {"shared": ["ip_vcfms_pool_start", "ip_vcfms_pool_end"]}, "workbookNames": ["input_flt_fc_ip", "input_flt_ic_ip", "input_flt_sr_ip"], "note": "Node pool range plus the service addresses; Broadcom does not say which of the two a rule needs."},
     "VCF Management Services Platform IP addresses": {"type": "workbook", "product": "products_vcf_ms", "addressKeys": {"shared": ["ip_vcfms_pool_start", "ip_vcfms_pool_end"]}, "workbookNames": ["input_flt_fc_ip", "input_flt_ic_ip", "input_flt_sr_ip"], "note": "Node pool range plus the service addresses; Broadcom does not say which of the two a rule needs."},
@@ -412,14 +383,14 @@
     "VCF Operations Cluster (internal)": {"type": "cluster"},
     "VCF Operations Cluster Nodes": {"type": "workbook", "product": "products_vcf_operations", "addressKeys": {"shared": ["ip_ops_vip", "ip_ops_nodea", "ip_ops_nodeb", "ip_ops_nodec"]}},
     "VCF Operations Endpoint VM": {"type": "manual"},
-    "VCF Operations Fleet Manager Management IP address": {"type": "workbook", "product": "products_vcf_operations", "workbookNames": ["input_flt_fc_ip"], "note": "Mapped to the fleet components address of VCF Management Services, which is outside the ACL sheet. Broadcom does not state this mapping; confirm it.", "verify": true},
+    "VCF Operations Fleet Manager Management IP address": {"type": "workbook", "product": "products_vcf_operations", "workbookNames": ["input_flt_fc_ip"], "note": "Mapped to the fleet components address of VCF Management Services. Broadcom does not state this mapping; confirm it.", "verify": true},
     "VCF Operations HCX (internal/loopback)": {"type": "loopback"},
-    "VCF Operations HCX Management IP address": {"type": "workbook", "product": "products_hcx", "workbookNames": ["input_mgmt_hcx_ip", "input_mgmt_hcx_fqdn", "input_wld_hcx_ip", "input_wld_hcx_fqdn"], "note": "Outside the ACL sheet; read by named range."},
+    "VCF Operations HCX Management IP address": {"type": "workbook", "product": "products_hcx", "workbookNames": ["input_mgmt_hcx_ip", "input_mgmt_hcx_fqdn", "input_wld_hcx_ip", "input_wld_hcx_fqdn"], "note": "Read by cell name."},
     "VCF Operations Management IP address": {"type": "workbook", "product": "products_vcf_operations", "addressKeys": {"shared": ["ip_ops_vip", "ip_ops_nodea", "ip_ops_nodeb", "ip_ops_nodec"]}},
-    "VCF Operations for Logs": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The ACL sheet has the VIP only; there is no separate CPLF address."},
-    "VCF Operations for Logs (and CPLF)": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The ACL sheet has the VIP only; there is no separate CPLF address."},
-    "VCF Operations for Logs CPLF": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The ACL sheet has the VIP only; there is no separate CPLF address."},
-    "VCF Operations for Logs Management IP address": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The ACL sheet has the VIP only; there is no separate CPLF address."},
+    "VCF Operations for Logs": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The workbook has the VIP only; there is no separate CPLF address."},
+    "VCF Operations for Logs (and CPLF)": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The workbook has the VIP only; there is no separate CPLF address."},
+    "VCF Operations for Logs CPLF": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The workbook has the VIP only; there is no separate CPLF address."},
+    "VCF Operations for Logs Management IP address": {"type": "workbook", "product": "products_vcf_ops_logs", "addressKeys": {"shared": ["ip_logs_vip"]}, "note": "The workbook has the VIP only; there is no separate CPLF address."},
     "VCF Operations for Logs cluster (internal)": {"type": "cluster"},
     "VCF Operations for Networks": {"type": "workbook", "product": "products_vcf_ops_networks", "addressKeys": {"shared": ["ip_net_nodea", "ip_net_proxy"]}, "note": "Broadcom does not split platform node and collector consistently; both addresses are given."},
     "VCF Operations for Networks (internal/loopback)": {"type": "loopback"},
@@ -437,7 +408,7 @@
     "VMware Auto-support server": {"type": "external"},
     "VMware Cloud Services Platform (CSP)": {"type": "external"},
     "VMware Live Recovery Cloud Console": {"type": "external"},
-    "WCP/vSphere Supervisor": {"type": "workbook", "product": "products_vks", "addressKeys": {"mgmt": ["fqdn_mgmt_supvr_api"], "wld": ["fqdn_wld_supvr_api"]}, "note": "The ACL sheet has the API server FQDN only."},
+    "WCP/vSphere Supervisor": {"type": "workbook", "product": "products_vks", "addressKeys": {"mgmt": ["fqdn_mgmt_supvr_api"], "wld": ["fqdn_wld_supvr_api"]}, "note": "The workbook has the API server FQDN only."},
     "Web Browser": {"type": "external"},
     "Webhook Server (external)": {"type": "external"},
     "Webhook from NSX": {"type": "external"},

@@ -164,9 +164,10 @@
     Before bring-up: reads the ESX thumbprints, checks DNS and validates the installer spec.
 
 .NOTES
-    Version 1.3 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.4 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
     Change history:
+      1.4    Hidden sheets are not read.
       1.3    The workbook is read by cell name, and by section and label for cells without a name, instead of by
              fixed rows and columns. Cell names that are not in the workbook are reported.
       1.2.2  -Menu: Tab completes the workbook and the output folder (with lib\Read-Path.ps1); a path in quotes works.
@@ -222,7 +223,7 @@ param(
     [int]$TimeoutSeconds = 10
 )
 
-$ScriptVersion = '1.3'
+$ScriptVersion = '1.4'
 $Script:Cmdlet = $PSCmdlet
 
 function Show-VcfMenu {
@@ -374,6 +375,7 @@ function Read-XlsxSheets {
         foreach ($rel in $relXml.DocumentElement.ChildNodes) { if ($rel.Attributes) { $targets[$rel.GetAttribute('Id')] = $rel.GetAttribute('Target') } }
         $sheetFiles = @{}
         foreach ($s in $wbXml.SelectNodes('//x:sheets/x:sheet', $ns)) {
+            if ($s.GetAttribute('state') -in 'hidden', 'veryHidden') { continue }   # hidden sheets are never read
             $rid = $s.GetAttribute('id', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')
             $t = $targets[$rid]; if ($t) { $t = $t.TrimStart('/'); if (-not $t.StartsWith('xl/')) { $t = 'xl/' + $t }; $sheetFiles[$s.GetAttribute('name')] = $t }
         }
@@ -383,7 +385,8 @@ function Read-XlsxSheets {
             $Script:Names = @{}
             foreach ($d in $wbXml.SelectNodes('//x:definedNames/x:definedName', $ns)) {
                 if ($d.InnerText -match "^'?([^\[\]]+?)'?!\`$?([A-Z]+)\`$?(\d+)$" -and -not $d.HasAttribute('localSheetId')) {
-                    $Script:Names[$d.GetAttribute('name')] = [pscustomobject]@{ Sheet = $Matches[1] -replace "''", "'"; Column = $Matches[2]; Row = [int]$Matches[3] }
+                    $cell = [pscustomobject]@{ Sheet = $Matches[1] -replace "''", "'"; Column = $Matches[2]; Row = [int]$Matches[3] }
+                    if ($sheetFiles.ContainsKey($cell.Sheet)) { $Script:Names[$d.GetAttribute('name')] = $cell }
                 }
             }
         }
@@ -705,8 +708,8 @@ Write-Step "Reading workbook $WorkbookPath"
 $sheetNames = 'VCF & VVF Planning', 'Deploy Management Domain', 'Configure Management Domain', 'Deploy Fleet Management Day-N'
 $Script:Names = $null   # filled by the first read
 $Script:Cells = Read-XlsxSheets -Path $WorkbookPath -SheetNames $sheetNames
-foreach ($s in $sheetNames) { if (-not $Script:Cells.ContainsKey($s)) { Add-Result 'Workbook' "Sheet '$s'" 'FAIL' 'not found - is this the VCF 9.1 Planning and Preparation Workbook?' } }
-if (-not $Script:Cells.ContainsKey('Deploy Management Domain')) { throw "The workbook has no 'Deploy Management Domain' sheet." }
+foreach ($s in $sheetNames) { if (-not $Script:Cells.ContainsKey($s)) { Add-Result 'Workbook' "Sheet '$s'" 'FAIL' 'not found, or hidden - is this the VCF 9.1 Planning and Preparation Workbook?' } }
+if (-not $Script:Cells.ContainsKey('Deploy Management Domain')) { throw "The workbook has no visible 'Deploy Management Domain' sheet." }
 $Script:ByLabel = [ordered]@{}   # cell names that are not in the workbook -> the cell that was found by its label
 $Script:WB = @{}; $Script:ValueColumns = @{}
 foreach ($s in 'Deploy Management Domain', 'Configure Management Domain', 'Deploy Fleet Management Day-N') {
