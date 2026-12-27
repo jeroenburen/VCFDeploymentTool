@@ -8,6 +8,8 @@
 
 `New-VcfFirewallOverview.ps1` reads the same workbook and generates an Excel overview of the firewall rules the environment needs. See [Firewall overview](#firewall-overview).
 
+`Start-VcfDeploymentTool.ps1` is a menu that asks what you want to do and starts the right script. You can also run each script on its own.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7. Tested on PowerShell 7 on Linux; not yet on 5.1 or against a real environment.
@@ -16,11 +18,20 @@
 ## Quick start
 
 ```powershell
-# Guided start: asks for the workbook and the options, and shows the command line for next time
+.\Start-VcfDeploymentTool.ps1
+```
+
+The menu asks only for the input the chosen task needs, shows the command line for next time and returns to the menu when the task is done. To run the scripts without the menu:
+
+```powershell
+# Guided start for the JSON files only
 .\New-VcfDeploymentSpec.ps1 -Menu
 
 # Build the JSON files from the workbook only, without any network connection
 .\New-VcfDeploymentSpec.ps1 -WorkbookPath .\pnp.xlsx -Offline
+
+# Build the firewall overview
+.\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx
 
 # All parameters
 Get-Help .\New-VcfDeploymentSpec.ps1 -Full

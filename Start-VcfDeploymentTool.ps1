@@ -1,0 +1,100 @@
+<#
+.SYNOPSIS
+    Start menu for the VCF Deployment Tool.
+
+.DESCRIPTION
+    Asks what you want to do, asks for the input that task needs and starts the script for it:
+
+      VCF JSON files      New-VcfDeploymentSpec.ps1 -Menu
+      Firewall overview   New-VcfFirewallOverview.ps1
+
+    After a task you return to the menu. The menu only fills in parameters: it shows the equivalent command line,
+    and every script also works without it. Works in Windows PowerShell 5.1 and PowerShell 7.
+
+.EXAMPLE
+    .\Start-VcfDeploymentTool.ps1
+
+.NOTES
+    Version 1.0
+#>
+[CmdletBinding()]
+param()
+
+function Read-Answer([string]$Question, [string]$Default) {
+    $answer = Read-Host $(if ($Default) { "$Question [$Default]" } else { $Question })
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
+    return $answer.Trim()
+}
+
+function Read-Workbook {
+    # Suggests the newest workbook in the current folder. Accepts a path in quotes, as Windows copies it.
+    $newest = Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    while ($true) {
+        $path = (Read-Answer 'Workbook (.xlsx)' $newest.Name).Trim('"', "'")
+        if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
+        Write-Host "  Not found: $path" -ForegroundColor Red
+    }
+}
+
+function Format-CommandLine([string]$Script, $Parameters) {
+    $line = ".\$Script"
+    foreach ($name in $Parameters.Keys) {
+        $line += " -$name"
+        if ($Parameters[$name] -isnot [bool]) { $line += ' ' + (@($Parameters[$name] | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', ') }
+    }
+    return $line
+}
+
+# The menu, in this order. To add a task, add an entry:
+#   Script   the script to start, in the same folder as this one
+#   Input    asks the questions and returns the parameters for the script
+#   Guided   the script asks its own questions and shows its own command line
+$Tasks = @(
+    @{
+        Name = 'VCF JSON files'; Description = 'for the VCF Installer and SDDC Manager'
+        Script = 'New-VcfDeploymentSpec.ps1'; Guided = $true
+        Input = { [ordered]@{ Menu = $true } }
+    }
+    @{
+        Name = 'Firewall overview'; Description = 'Excel file with the firewall rules you need'
+        Script = 'New-VcfFirewallOverview.ps1'
+        Input = {
+            $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
+            $folder = Read-Answer 'Output folder' '.\vcf-specs'
+            if ($folder -ne '.\vcf-specs') { $parameters.OutputFolder = $folder }
+            $products = @((Read-Answer 'Extra products, for example products_dsm, products_vdefend (Enter = as in the workbook)') -split '[,\s]+' | Where-Object { $_ })
+            if ($products) { $parameters.IncludeProduct = $products }
+            $parameters
+        }
+    }
+)
+
+while ($true) {
+    Write-Host ''
+    Write-Host 'VCF Deployment Tool' -ForegroundColor Cyan
+    Write-Host 'What do you want to do?'
+    for ($i = 0; $i -lt $Tasks.Count; $i++) { Write-Host ('  {0}) {1,-18} - {2}' -f ($i + 1), $Tasks[$i].Name, $Tasks[$i].Description) }
+    Write-Host '  Q) Quit'
+    $choice = Read-Answer 'Choice' 'Q'
+    if ($choice -eq 'Q') { return }
+    $number = 0
+    if (-not [int]::TryParse($choice, [ref]$number) -or $number -lt 1 -or $number -gt $Tasks.Count) {
+        Write-Host "  Choose 1-$($Tasks.Count) or Q." -ForegroundColor Red
+        continue
+    }
+
+    $task = $Tasks[$number - 1]
+    Write-Host ''
+    try {
+        $parameters = & $task.Input
+        if (-not $task.Guided) {
+            Write-Host ''
+            Write-Host 'Command line for next time:' -ForegroundColor Cyan
+            Write-Host "  $(Format-CommandLine $task.Script $parameters)"
+            Write-Host ''
+        }
+        # The scripts return an object for use in other scripts; here their messages on screen are enough.
+        & (Join-Path $PSScriptRoot $task.Script) @parameters | Out-Null
+    }
+    catch { Write-Host "  $($task.Name) stopped: $($_.Exception.Message)" -ForegroundColor Red }
+}
