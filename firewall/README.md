@@ -1,6 +1,6 @@
 # Firewall rules for VCF 9.1
 
-`vcf-9.1-firewall-rules.json` holds the network ports for VCF 9.1: source, destination, port, protocol and the condition under which a rule applies. It is data for generating a firewall overview. It contains no addresses of an environment, only the names of the workbook keys that hold them.
+`vcf-9.1-firewall-rules.json` holds the network ports for VCF 9.1: source, destination, port, protocol and the condition under which a rule applies. It is the data behind `New-VcfFirewallOverview.ps1`. It contains no addresses of an environment, only the names of the workbook keys that hold them.
 
 The ports come from [VMware Ports and Protocols](https://ports.broadcom.com/) for VCF 9.1 (exact product selection in `source.url`, retrieved 2026-12-27). Each rule keeps the Broadcom `id`. Broadcom's service descriptions are not copied. The conditions and the mapping to the workbook are our own interpretation, not Broadcom's.
 
@@ -37,6 +37,8 @@ A rule applies when all of these hold:
 | `manual` | Part of VCF, but the address is not mapped to the workbook |
 | `external` | Outside VCF, such as Active Directory, management workstations or an internet address |
 | `cluster`, `loopback` | Internal, no address needed |
+
+`verify` is `true` when the mapping or the address needs a check by hand; `note` says why. Endpoint names differ by more than upper and lower case, because PowerShell cannot read the file otherwise.
 
 ## Good to know
 

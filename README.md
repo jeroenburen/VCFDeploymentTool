@@ -6,7 +6,7 @@
 - Values that are not filled in are written as `MISSING: <what> ('<sheet>'!<cell>)` and listed in a report. Nothing is silently guessed.
 - The script never starts a deployment and never stretches a cluster. It only changes something in SDDC Manager when you use `-Commit` (see below).
 
-An overview of the required firewall rules is planned, but not part of the script yet.
+`New-VcfFirewallOverview.ps1` reads the same workbook and generates an Excel overview of the firewall rules the environment needs. See [Firewall overview](#firewall-overview).
 
 ## Requirements
 
@@ -66,7 +66,47 @@ Every run writes its JSON files and a report (`<sddcId>-report.md`) to a new fol
 
 > **The JSON files can contain plain-text passwords.** Delete run folders you no longer need. `-RedactPasswords` also writes copies without passwords; the originals stay. `.gitignore` leaves `vcf-specs/` and `.xlsx` files out of this repository.
 
+## Firewall overview
+
+```powershell
+.\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx
+```
+
+The script combines the choices and addresses in the workbook with the [port list](firewall/README.md) and writes `vcf-specs\<domain>-firewall-<date>.xlsx`. It makes no network connections.
+
+| Sheet | Contents |
+|---|---|
+| Summary | Products and options read from the workbook, warnings, and what is not covered |
+| Rules | Source, destination, addresses, protocol, ports and purpose. One row per flow, also when several products need it |
+| Conditions | The questions the workbook does not answer, with the rules that depend on them |
+| Endpoints | Every source and destination, with its address and the cell to fill in when it is missing |
+
+Each rule has a status:
+
+| Status | Meaning |
+|---|---|
+| Required | Applies according to the workbook |
+| Check | Applies, but the port or an endpoint is uncertain. The reason is in Remarks |
+| Decide | Applies only if the condition is true, for example "DHCPv4 is used" |
+
+An address that belongs in the workbook but is empty is written as `MISSING`. An address that is not a workbook value, such as a management workstation, is written as `TO FILL IN`.
+
+The workbook's hidden sheet 'VCF ACL Summary' has a few formulas that do not match the rest of the workbook. The script corrects these and shows the reason under Products on the Summary sheet:
+
+- VCF Automation is marked as excluded when it is deployed at bring-up.
+- Supervisor (VKS) is marked as included when it is not deployed.
+- The Identity Broker counts only when VCF authentication is set up, although it is deployed at bring-up.
+- Subnets are calculated as if every network is a /24. The script uses the gateway cell instead.
+
+Products that the workbook only has on that hidden sheet, such as Data Services Manager and vDefend, are left out unless you add them with `-IncludeProduct products_dsm, products_vdefend`.
+
+Additional racks, additional clusters and disaster recovery sites are not covered. Review the overview before you use it for a firewall request.
+
+> The overview contains addresses and host names of your environment. `.gitignore` leaves it out of this repository.
+
 ## Not supported yet
+
+For the JSON files:
 
 - LAG uplinks
 - NFS and FC as principal storage
@@ -78,7 +118,7 @@ A dedicated VCF management network is written as network type `FLEET_MANAGEMENT`
 
 ## Tests
 
-The tests need [Pester](https://pester.dev) 5. They generate a small workbook with fictional data and run the script with `-Offline`, so they need no Broadcom workbook and no environment.
+The tests need [Pester](https://pester.dev) 5. They generate small workbooks with fictional data and run the scripts without connecting to anything, so they need no Broadcom workbook and no environment.
 
 ```powershell
 Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -SkipPublisherCheck
