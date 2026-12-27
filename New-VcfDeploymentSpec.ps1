@@ -160,9 +160,12 @@
     Before bring-up: reads the ESX thumbprints, checks DNS and validates the installer spec.
 
 .NOTES
-    Version 1.2 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.2.1 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
     Change history:
+      1.2.1  Stretch spec: host IDs from the workbook are matched by host number, so an empty row between the AZ2
+             hosts no longer shifts them. The TEP range check also looks at the end address.
+             Script renamed from New-VcfSpecsFromWorkbook.ps1 to New-VcfDeploymentSpec.ps1.
       1.2    Every run writes to its own subfolder, <OutputFolder>\<sddcId>-<yyyyMMdd-HHmmss>, instead of
              overwriting the previous files. -Overwrite writes directly to -OutputFolder as before; -Menu asks
              for it. Reminder when older run folders, which can contain plain-text passwords, are still there.
@@ -212,7 +215,7 @@ param(
     [int]$TimeoutSeconds = 10
 )
 
-$ScriptVersion = '1.2'
+$ScriptVersion = '1.2.1'
 $Script:Cmdlet = $PSCmdlet
 
 function Show-VcfMenu {
@@ -1035,10 +1038,13 @@ $Script:StretchLive = @{ ClusterId = $null; Hosts = @{}; HostState = @{}; NsxUpl
 function Build-StretchSpec {
     $sec = 'Stretch a Cluster'
     $az2Rows = @($Script:WB[$CM] | Where-Object { (Get-Norm $_.Section).StartsWith('commission hosts') -and $_.Label -match '^Host \d+$' })
-    $az2 = @($az2Rows | ForEach-Object { Get-RowValue $_ } | Where-Object { $_ })
+    # Host N belongs to the ID row with note '<ESX host N ID>'; match on N, because rows can be left empty.
+    $az2 = @(); $az2Numbers = @()
+    foreach ($r in $az2Rows) { $v = Get-RowValue $r; if ($v) { $az2 += $v; $az2Numbers += [int]($r.Label -replace '\D', '') } }
     if ($UseSampleValues) { $az2 = @($az2 | Select-Object -First $SampleHostCount) }
     $idRows = @($Script:WB[$CM] | Where-Object { (Get-Norm $_.Section) -eq 'stretch a cluster' -and $_.Note -match '(?i)esx host \d+\s*id' })
-    $wbIds = @($idRows | ForEach-Object { Get-RowValue $_ })
+    $wbIds = @{}
+    foreach ($r in $idRows) { $wbIds[[int][regex]::Match($r.Note, '(?i)esx host (\d+)').Groups[1].Value] = Get-RowValue $r }
     if (-not $az2) { $az2 = @((New-Missing -What 'AZ2 host FQDNs' -Where "'$CM'!D363:D378")) }
 
     $profile = Get-WbRequired $CM $sec 'NSX Host Overlay Network Profile Name' -What 'AZ2 network profile name'
@@ -1065,10 +1071,10 @@ function Build-StretchSpec {
     $hostSpecs = @()
     for ($i = 0; $i -lt $az2.Count; $i++) {
         $fq = $az2[$i]
-        $id = $null
+        $id = $null; $wbId = if ($i -lt $az2Numbers.Count) { $wbIds[$az2Numbers[$i]] } else { $null }
         if ($Script:StretchLive.Hosts.ContainsKey("$fq".ToLower())) { $id = $Script:StretchLive.Hosts["$fq".ToLower()] }
         elseif ($Script:StretchLive.Connected) { $id = New-Missing -What "SDDC Manager host ID of $fq" -Where "SDDC Manager: $($Script:StretchLive.HostState["$fq".ToLower()])" }
-        elseif ($i -lt $wbIds.Count -and $wbIds[$i]) { $id = $wbIds[$i]; Add-Result 'Stretch spec' "Host ID $fq" 'INFO' 'taken from the workbook, not checked against SDDC Manager' }
+        elseif ($wbId) { $id = $wbId; Add-Result 'Stretch spec' "Host ID $fq" 'INFO' 'taken from the workbook, not checked against SDDC Manager' }
         else { $id = New-Missing -What "SDDC Manager host ID of $fq" -Where 'GET /v1/hosts on SDDC Manager; commission the host and run without -Offline' }
         $hostSpecs += [ordered]@{ id = $id; hostName = $fq; hostNetworkSpec = [ordered]@{ networkProfileName = $profile; vmNics = $vmNics } }
     }
@@ -1406,7 +1412,7 @@ function Test-InstallerSpec($Spec) {
             $act = @($Spec.dvsSpecs | Where-Object { $_.Contains('nsxTeamings') } | ForEach-Object { $_.nsxTeamings[0].activeUplinks })[0]
             $need = [Math]::Max(1, $n) * [Math]::Max(1, @($act).Count)
             if ((Test-Missing $r.start) -or (Test-Missing $r.end)) { }
-            elseif ($sz -lt $need) { Add-Result $A 'TEP range' 'FAIL' "$sz addresses; $n hosts need $need" } elseif (-not (Test-InCidr $r.start (Get-CidrInfo $s.cidr))) { Add-Result $A 'TEP range' 'FAIL' "outside $($s.cidr)" } else { Add-Result $A 'TEP range' 'PASS' "$sz addresses" }
+            elseif ($sz -lt $need) { Add-Result $A 'TEP range' 'FAIL' "$sz addresses; $n hosts need $need" } elseif (-not (Test-InCidr $r.start (Get-CidrInfo $s.cidr)) -or -not (Test-InCidr $r.end (Get-CidrInfo $s.cidr))) { Add-Result $A 'TEP range' 'FAIL' "outside $($s.cidr)" } else { Add-Result $A 'TEP range' 'PASS' "$sz addresses" }
         }
         $vmnics = @($Spec.dvsSpecs | ForEach-Object { $_.vmnicsToUplinks } | ForEach-Object { $_.id })
         $dup = $vmnics | Group-Object | Where-Object { $_.Count -gt 1 }
