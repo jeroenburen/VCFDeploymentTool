@@ -1,0 +1,123 @@
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+# Runs the menu with prepared answers. Most tests use stand-ins for the scripts that record their parameters.
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'TestWorkbook.ps1')
+    $Root = Split-Path $PSScriptRoot -Parent
+
+    function Invoke-StartMenu {
+        # Gives the answers one by one and returns the text on screen. Fails when the menu asks more than expected.
+        param([string[]]$Answers, [string]$Folder = $Fake)
+        $AnswerQueue = New-Object System.Collections.Generic.Queue[string]
+        foreach ($a in $Answers) { $AnswerQueue.Enqueue($a) }
+        Mock Read-Host { if (-not $AnswerQueue.Count) { throw "Unexpected question: $Prompt" }; $AnswerQueue.Dequeue() }
+        Push-Location $Work
+        try { & (Join-Path $Folder 'Start-VcfDeploymentTool.ps1') 6>&1 | Out-String -Width 500 } finally { Pop-Location }
+        $AnswerQueue.Count | Should -Be 0 -Because 'every answer should be used'
+    }
+    function Get-Call { if (Test-Path "$Fake/calls.json") { Get-Content "$Fake/calls.json" | ForEach-Object { $_ | ConvertFrom-Json } } }
+}
+
+Describe 'Start menu' {
+    BeforeEach {
+        $Fake = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $Work = Join-Path $Fake 'work'
+        [void](New-Item -ItemType Directory -Path $Work)
+        Copy-Item (Join-Path $Root 'Start-VcfDeploymentTool.ps1') $Fake
+        $record = '$PSBoundParameters.Script = $MyInvocation.MyCommand.Name; Add-Content "$PSScriptRoot/calls.json" ($PSBoundParameters | ConvertTo-Json -Compress); "RESULT OBJECT"'
+        Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
+        Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct)`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
+        Set-Content (Join-Path $Fake 'Update-VcfFirewallRules.ps1') "param([string]`$InputPath, [string]`$SavePath, [switch]`$WhatIf)`n`$PSBoundParameters.WhatIf = [bool]`$WhatIf`n$record"
+        Set-Content (Join-Path $Work 'pnp.xlsx') 'x'
+    }
+
+    Context 'Choosing a task' {
+        It 'quits without starting anything on "<Answer>"' -TestCases @(@{ Answer = 'q' }, @{ Answer = '' }) {
+            param($Answer)
+            Invoke-StartMenu $Answer | Should -Match 'What do you want to do'
+            Get-Call | Should -BeNullOrEmpty
+        }
+        It 'asks again after a wrong choice' {
+            Invoke-StartMenu '0', '99', 'x', 'q' | Should -Match 'Choose 1-\d+ or Q'
+            Get-Call | Should -BeNullOrEmpty
+        }
+        It 'leaves the questions for the JSON files to the menu of that script' {
+            $screen = Invoke-StartMenu '1', 'q'
+            $call = Get-Call
+            $call.Script | Should -Be 'New-VcfDeploymentSpec.ps1'
+            $call.Menu | Should -BeTrue
+            $screen | Should -Not -Match 'Command line for next time|RESULT OBJECT'
+        }
+        It 'returns to the menu, so several tasks can follow each other' {
+            [void](Invoke-StartMenu '1', '2', '', '', '', 'q')
+            (Get-Call).Script | Should -Be @('New-VcfDeploymentSpec.ps1', 'New-VcfFirewallOverview.ps1')
+        }
+        It 'leaves out a task whose script is not there' {
+            Remove-Item (Join-Path $Fake 'Update-VcfFirewallRules.ps1')
+            Invoke-StartMenu '3', 'q' | Should -Not -Match '3\)'
+            Get-Call | Should -BeNullOrEmpty
+            Remove-Item (Join-Path $Fake 'New-VcfFirewallOverview.ps1')
+            Invoke-StartMenu '2', 'q' | Should -Match 'Choose 1-1 or Q'
+        }
+    }
+
+    Context 'Input for the firewall overview' {
+        It 'suggests the workbook in the current folder and passes only what differs from the defaults' {
+            $screen = Invoke-StartMenu '2', '', '', '', 'q'
+            $call = Get-Call
+            $call.WorkbookPath | Should -Be 'pnp.xlsx'
+            $call.PSObject.Properties.Name | Should -Not -Contain 'OutputFolder'
+            $call.PSObject.Properties.Name | Should -Not -Contain 'IncludeProduct'
+            $screen | Should -Match ([regex]::Escape(".\New-VcfFirewallOverview.ps1 -WorkbookPath 'pnp.xlsx'"))
+        }
+        It 'asks again until the workbook exists and accepts a path in quotes' {
+            Set-Content (Join-Path $Work "it's.xlsx") 'x'
+            $screen = Invoke-StartMenu '2', 'missing.xlsx', "`"it's.xlsx`"", '', '', 'q'
+            $screen | Should -Match 'Not found: missing.xlsx'
+            $screen | Should -Match "-WorkbookPath 'it''s.xlsx'"
+            (Get-Call).WorkbookPath | Should -Be "it's.xlsx"
+        }
+        It 'passes the output folder and extra products' {
+            $screen = Invoke-StartMenu '2', 'pnp.xlsx', 'out', 'products_dsm, products_vdefend', 'q'
+            $call = Get-Call
+            $call.OutputFolder | Should -Be 'out'
+            $call.IncludeProduct | Should -Be @('products_dsm', 'products_vdefend')
+            $screen | Should -Match "-OutputFolder 'out' -IncludeProduct 'products_dsm', 'products_vdefend'"
+        }
+        It 'shows an error of the script and returns to the menu' {
+            Invoke-StartMenu '2', '', '', 'wrong', 'q' | Should -Match 'Firewall overview stopped: Unknown product'
+        }
+    }
+
+    Context 'Input for the update of the firewall rules' {
+        It 'passes <Expected> for option "<Option>"' -TestCases @(
+            @{ Option = ''; More = @(); Expected = '' }
+            @{ Option = '2'; More = @(); Expected = ' -WhatIf' }
+            @{ Option = '3'; More = @('missing.json', 'pnp.xlsx'); Expected = " -InputPath 'pnp.xlsx'" }
+            @{ Option = '4'; More = @('list.json'); Expected = " -SavePath 'list.json'" }
+        ) {
+            param($Option, $More, $Expected)
+            $screen = Invoke-StartMenu (@('3', $Option) + $More + 'q')
+            $screen | Should -Match ([regex]::Escape(".\Update-VcfFirewallRules.ps1$Expected") + '\s*\r?\n')
+            $call = Get-Call
+            $call.WhatIf | Should -Be ($Option -eq '2')
+            $call.InputPath | Should -Be $(if ($Option -eq '3') { 'pnp.xlsx' })
+            $call.SavePath | Should -Be $(if ($Option -eq '4') { 'list.json' })
+        }
+    }
+
+    Context 'With the real scripts' {
+        It 'builds the installer JSON through the guided start' {
+            Remove-Item (Join-Path $Work 'pnp.xlsx')
+            New-TestWorkbook -Path (Join-Path $Work 'pnp.xlsx') -Changes @{}
+            # Workbook, task 1, no connection, transport zone, output folder, overwrite, copies without passwords, run
+            $screen = Invoke-StartMenu '1', '', '1', 'n', '', '', '', '', 'y', 'q' -Folder $Root
+            $screen | Should -Not -Match 'stopped:'
+            @(Get-ChildItem (Join-Path $Work 'vcf-specs') -Recurse -Filter '*.json').Count | Should -Be 1
+        }
+        It 'uses parameters that the firewall overview has' {
+            $real = (Get-Command (Join-Path $Root 'New-VcfFirewallOverview.ps1')).Parameters.Keys
+            foreach ($p in 'WorkbookPath', 'OutputFolder', 'IncludeProduct') { $real | Should -Contain $p }
+        }
+    }
+}
