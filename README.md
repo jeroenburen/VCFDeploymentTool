@@ -85,6 +85,8 @@ Every run writes its JSON files and a report (`<sddcId>-report.md`) to a new fol
 
 The script combines the choices and addresses in the workbook with the [port list](firewall/README.md) and writes `vcf-specs\<domain>-firewall-<date>.xlsx`. It makes no network connections.
 
+To update the port list or to add your own rules and addresses, see [Update the port list](#update-the-port-list).
+
 | Sheet | Contents |
 |---|---|
 | Summary | Products and options read from the workbook, warnings, and what is not covered |
@@ -114,6 +116,24 @@ Products that the workbook only has on that hidden sheet, such as Data Services 
 Additional racks, additional clusters and disaster recovery sites are not covered. Review the overview before you use it for a firewall request.
 
 > The overview contains addresses and host names of your environment. `.gitignore` leaves it out of this repository.
+
+### Update the port list
+
+```powershell
+# Get the current list from Broadcom, show the differences and ask before writing
+.\Update-VcfFirewallRules.ps1
+
+# Only show the differences
+.\Update-VcfFirewallRules.ps1 -WhatIf
+```
+
+The script shows which rules are added, changed and removed. New rules, and rules with another source or destination, get a note that starts with `Review:` and the status Check, because Broadcom does not publish when a rule applies.
+
+Without internet access, save the list on another computer with `-SavePath .\broadcom-ports.json` and read it with `-InputPath .\broadcom-ports.json`.
+
+Put your own rules, corrections and addresses in `firewall\custom-firewall-rules.json`. An update never changes that file. See [Own rules and corrections](firewall/README.md#own-rules-and-corrections).
+
+> Broadcom's website has no documented API. The script uses the same address as the website, so it can stop working when Broadcom changes the site. The port list then stays as it is.
 
 ## Not supported yet
 

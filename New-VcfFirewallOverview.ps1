@@ -31,6 +31,11 @@
 
 .PARAMETER RulesPath
     The port list. Default: firewall\vcf-9.1-firewall-rules.json next to this script.
+    Update-VcfFirewallRules.ps1 updates it.
+
+.PARAMETER CustomRulesPath
+    Your own rules, corrections and addresses. Default: custom-firewall-rules.json in the folder of the port list,
+    if it exists. See firewall\README.md for the format. Use '' to ignore the default file.
 
 .PARAMETER IncludeProduct
     Products to include, whatever the workbook says. Use this for products the workbook only has on a hidden
@@ -46,23 +51,84 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.0 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.1 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+
+    1.1  Own rules, corrections and addresses from custom-firewall-rules.json (-CustomRulesPath).
+    1.0  First version.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$WorkbookPath,
     [string]$OutputFolder = (Join-Path (Get-Location) 'vcf-specs'),
     [string]$RulesPath,
+    [string]$CustomRulesPath,
     [string[]]$IncludeProduct = @(),
     [string[]]$ExcludeProduct = @()
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0'
+$ScriptVersion = '1.1'
 $AclSheet = 'VCF ACL Summary'
 $MainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 $RelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+
+#region ---------- Own rules and corrections ----------
+function Test-Fields($Object, [string[]]$Allowed, [string]$What) {
+    # A misspelled field would otherwise be ignored without a word.
+    foreach ($name in $Object.PSObject.Properties.Name) { if ($name -notin $Allowed) { throw "$What in the custom rules has an unknown field '$name'. Use: $($Allowed -join ', ')" } }
+}
+function Merge-CustomRules($Rules, [string]$Path) {
+    # Adds the custom file to the port list in memory. Returns the counts and the ids of corrections without a rule.
+    $custom = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).ProviderPath) | ConvertFrom-Json
+    $ruleFields = 'source', 'destination', 'ports', 'protocols', 'purpose', 'scope', 'condition', 'note'
+    Test-Fields $custom @('rules', 'corrections', 'endpoints') 'The top level'
+    $endpoints = @(if ($custom.endpoints) { $custom.endpoints.PSObject.Properties })
+    foreach ($p in $endpoints) {
+        Test-Fields $p.Value @('address', 'type', 'note') "Endpoint '$($p.Name)'"
+        $known = $Rules.endpoints.PSObject.Properties[$p.Name]
+        $type = if ($p.Value.type) { $p.Value.type } elseif ($known) { $known.Value.type } else { 'external' }
+        $entry = [ordered]@{ type = $type; address = @($p.Value.address | Where-Object { $_ }); note = $p.Value.note }
+        if ($known -and -not $entry.address.Count) { throw "Endpoint '$($p.Name)' in the custom rules has no address." }
+        $Rules.endpoints | Add-Member -NotePropertyName $p.Name -NotePropertyValue ([pscustomobject]$entry) -Force
+    }
+
+    $byId = @{}; foreach ($r in $Rules.rules) { $byId[$r.id] = $r }
+    $excluded = @{}; $unknown = @()
+    $corrections = @($custom.corrections | Where-Object { $_ })
+    foreach ($c in $corrections) {
+        Test-Fields $c (@('id', 'exclude', 'reason') + $ruleFields) "Correction '$($c.id)'"
+        if (-not $c.id) { throw 'A correction in the custom rules has no id.' }
+        $rule = $byId[$c.id]
+        if (-not $rule) { $unknown += $c.id; continue }
+        if ($c.exclude) { $excluded[$c.id] = $true; continue }
+        foreach ($p in $c.PSObject.Properties) {
+            if ($p.Name -notin $ruleFields) { continue }
+            $rule | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force
+            # The addresses of the rule belong to the endpoint it had
+            if ($p.Name -in 'source', 'destination') { $rule.PSObject.Properties.Remove("$($p.Name)AddressKeys") }
+        }
+    }
+
+    $n = 0
+    $own = @(foreach ($r in @($custom.rules | Where-Object { $_ })) {
+            $n++
+            Test-Fields $r (@('id', 'product') + $ruleFields) "Rule $n"
+            foreach ($field in 'source', 'destination', 'ports', 'protocols') { if (-not @($r.$field | Where-Object { $_ }).Count) { throw "Rule $n in the custom rules has no $field." } }
+            [pscustomobject]@{
+                id = $(if ($r.id) { $r.id } else { "own-$n" }); product = $(if ($r.product) { $r.product } else { 'Own rule' }); source = $r.source; destination = $r.destination
+                ports = @($r.ports); protocols = @($r.protocols); purpose = $r.purpose; scope = $(if ($r.scope) { $r.scope } else { 'network' }); condition = $r.condition; note = $r.note
+            }
+        })
+    $Rules.rules = @($Rules.rules | Where-Object { -not $excluded.ContainsKey($_.id) }) + $own
+    foreach ($r in $Rules.rules) {
+        foreach ($name in $r.source, $r.destination) { if (-not $Rules.endpoints.PSObject.Properties[$name]) { throw "Endpoint '$name' of rule $($r.id) is not in the port list. Add it to 'endpoints' in the custom rules." } }
+        foreach ($key in @($r.condition.allProducts) + @($r.condition.anyProducts)) { if ($key -and -not $Rules.workbook.productKeys.PSObject.Properties[$key]) { throw "Unknown product '$key' in the condition of rule $($r.id)." } }
+        foreach ($key in $r.condition.flags) { if (-not $Rules.workbook.flags.PSObject.Properties[$key]) { throw "Unknown flag '$key' in the condition of rule $($r.id)." } }
+    }
+    return [pscustomobject]@{ Rules = $own.Count; Corrections = $corrections.Count - $unknown.Count; Endpoints = $endpoints.Count; Unknown = $unknown }
+}
+#endregion
 
 #region ---------- Read the workbook ----------
 function Read-ZipXml([string]$EntryName) {
@@ -340,7 +406,8 @@ function Resolve-Endpoint([string]$Name, [string]$Domain, $Override) {
     if ($Override -and "$($Override.mgmt)" -match 'overlay') { $Name += ' (overlay network)' }
     if (-not $endpoint) { throw "Endpoint '$Name' is not in the port list." }
     $result = [pscustomobject]@{ Name = $Name; Id = $Name.ToLowerInvariant(); Type = $endpoint.type; Domain = 'Shared'; Address = "TO FILL IN: $Name"; Complete = $false; Where = ''; Note = $endpoint.note; Verify = [bool]$endpoint.verify }
-    if ($Override -or $endpoint.type -eq 'workbook') {
+    if ($endpoint.address -and -not $Override) { $result.Address = @($endpoint.address) -join "`n"; $result.Complete = $true }
+    elseif ($Override -or $endpoint.type -eq 'workbook') {
         $sets = if ($Override) { $Override } else { $endpoint.addressKeys }
         $d = $Domain.ToLowerInvariant()
         $keys = @()
@@ -496,10 +563,16 @@ function Write-Xlsx([string]$Path, $Sheets) {
 #region ---------- Main ----------
 if (-not $RulesPath) { $RulesPath = Join-Path (Join-Path $PSScriptRoot 'firewall') 'vcf-9.1-firewall-rules.json' }
 $Script:Rules = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $RulesPath).ProviderPath) | ConvertFrom-Json
+if (-not $PSBoundParameters.ContainsKey('CustomRulesPath')) {
+    $CustomRulesPath = Join-Path (Split-Path (Resolve-Path -LiteralPath $RulesPath).ProviderPath) 'custom-firewall-rules.json'
+    if (-not (Test-Path -LiteralPath $CustomRulesPath)) { $CustomRulesPath = '' }
+}
+$custom = if ($CustomRulesPath) { Merge-CustomRules $Script:Rules $CustomRulesPath }
 $productKeys = @($Script:Rules.workbook.productKeys.PSObject.Properties.Name)
 foreach ($key in @($IncludeProduct) + @($ExcludeProduct)) { if ($key -notin $productKeys) { throw "Unknown product '$key'. Known products: $($productKeys -join ', ')" } }
 
 $warnings = New-Object System.Collections.Generic.List[string]
+foreach ($id in $custom.Unknown) { $warnings.Add("The correction for rule $id is not used, because the port list has no rule with that id.") }
 $Script:Resolved = @{}
 Open-Workbook $WorkbookPath
 try {
@@ -597,7 +670,7 @@ $statusStyle = @{ Required = 5; Check = 7; Decide = 6 }
 $addressCell = { param($text) if ($text -match 'MISSING:|TO FILL IN:') { @{ Text = $text; Style = 7 } } else { $text } }
 
 $ruleRows = New-Object System.Collections.Generic.List[object]
-$ruleRows.Add(@('No.', 'Status', 'Domain', 'Source', 'Source address', 'Destination', 'Destination address', 'Protocol', 'Port', 'Period', 'Condition', 'Purpose', 'Remarks', 'Addresses', 'Product', 'Broadcom rule IDs'))
+$ruleRows.Add(@('No.', 'Status', 'Domain', 'Source', 'Source address', 'Destination', 'Destination address', 'Protocol', 'Port', 'Period', 'Condition', 'Purpose', 'Remarks', 'Addresses', 'Product', 'Rule IDs'))
 $n = 0
 foreach ($r in $rows) {
     $n++
@@ -630,6 +703,7 @@ $summary.Add(@('VCF version', "$version"))
 $summary.Add(@('Deployment option', "$option"))
 $summary.Add(@('Generated', "$(Get-Date -Format 'yyyy-MM-dd HH:mm') (New-VcfFirewallOverview.ps1 $ScriptVersion)"))
 $summary.Add(@('Ports', "$($Script:Rules.source.name), retrieved $($Script:Rules.source.retrieved)"))
+$summary.Add(@('Own rules', $(if ($custom) { "$($custom.Rules) rules, $($custom.Corrections) corrections and $($custom.Endpoints) addresses from $(Split-Path $CustomRulesPath -Leaf)" } else { 'None' })))
 $summary.Add(@('Workload domain included', (& $yesNo $Script:HasWorkload)))
 $summary.Add(@('Stretched cluster', "Management: $(& $yesNo $Script:Stretched.mgmt); workload: $(& $yesNo $Script:Stretched.wld)"))
 $summary.Add(@())

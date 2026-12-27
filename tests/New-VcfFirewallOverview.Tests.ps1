@@ -50,6 +50,8 @@ BeforeAll {
         foreach ($key in $all.Keys) { $row++; $sheets['Values & names']["C$row"] = $all[$key]; $defined[$key] = "'Values & names'!`$C`$$row" }
         [void](New-Item -ItemType Directory -Path $folder)
         Write-TestWorkbook -Path (Join-Path $folder 'workbook.xlsx') -Sheets $sheets -Names $defined
+        # Custom rules of the person who runs the tests must not change the results
+        if (-not $Parameters.ContainsKey('CustomRulesPath')) { $Parameters = $Parameters + @{ CustomRulesPath = '' } }
         & $ScriptFile -WorkbookPath (Join-Path $folder 'workbook.xlsx') -OutputFolder (Join-Path $folder 'out') @Parameters 6>$null
     }
     function Find-Rule($Result, [string]$Source, [string]$Destination, [string]$Port, [string]$Domain = '*') {
@@ -164,6 +166,51 @@ Describe 'Workbook choices' {
     }
     It 'stops when the workbook has no calculated values' {
         { Invoke-Overview -Acl @{ products_sddc_manager = '' } } | Should -Throw '*has no calculated values*'
+    }
+}
+
+Describe 'Own rules and corrections' {
+    BeforeAll {
+        function Invoke-Custom([string]$Json) {
+            $path = Join-Path $TestDrive "$([guid]::NewGuid()).json"
+            [IO.File]::WriteAllText($path, $Json)
+            Invoke-Overview -Parameters @{ CustomRulesPath = $path }
+        }
+    }
+    It 'adds rules and addresses' {
+        $result = Invoke-Custom '{"endpoints": {"Monitoring": {"address": ["192.0.2.200", "192.0.2.201"]}, "DHCPv4 Server": {"address": "192.0.2.202"}},
+            "rules": [{"source": "Monitoring", "destination": "vCenter Server", "ports": [8443], "protocols": ["TCP"], "purpose": "Health"},
+                      {"source": "Monitoring", "destination": "SDDC Manager Management IP address", "ports": ["8443"], "protocols": ["TCP"], "condition": {"allProducts": ["products_hcx"]}}]}'
+        $rule = Find-Rule $result 'Monitoring' 'vCenter Server' '8443'
+        $rule.Status | Should -Be 'Required'
+        $rule.SourceAddress | Should -Be "192.0.2.200`n192.0.2.201"
+        $rule.DestinationAddress | Should -Be '192.0.2.11'
+        $rule.Product | Should -Be 'Own rule'
+        Find-Rule $result 'Monitoring' 'SDDC Manager' '8443' | Should -BeNullOrEmpty
+        (Find-Rule $result 'DHCPv4 Server' 'vCenter Server' '68').SourceAddress | Should -Be '192.0.2.202'
+    }
+    It 'changes and leaves out rules of the port list' {
+        $ids = '6a1656039044725e5fb7c30b', '6a1656049044725e5fb7c318'   # NSX Manager cluster, 443 and 9000
+        $before = Invoke-Overview
+        $before.Rules.RuleIds -split "`n" | Should -Contain $ids[1]
+        $result = Invoke-Custom ('{"corrections": [{"id": "' + $ids[0] + '", "ports": ["8443"], "reason": "Test"}, {"id": "' + $ids[1] + '", "exclude": true}, {"id": "gone", "exclude": true}]}')
+        (Find-Rule $result 'NSX Manager' 'NSX Manager' '8443').RuleIds -split "`n" | Should -Contain $ids[0]
+        $result.Rules.RuleIds -split "`n" | Should -Not -Contain $ids[1]
+        $result.Warnings | Should -Contain 'The correction for rule gone is not used, because the port list has no rule with that id.'
+    }
+    It 'stops at a mistake: <Message>' -TestCases @(
+        @{ Message = "*unknown field 'port'*"; Json = '{"rules": [{"source": "ESX", "destination": "ESX", "port": "1", "protocols": ["TCP"]}]}' }
+        @{ Message = '*has no protocols*'; Json = '{"rules": [{"source": "NSX Manager", "destination": "NSX Manager", "ports": ["1"]}]}' }
+        @{ Message = "*Endpoint 'Nowhere'*"; Json = '{"rules": [{"source": "Nowhere", "destination": "NSX Manager", "ports": ["1"], "protocols": ["TCP"]}]}' }
+        @{ Message = "*Unknown product 'products_x'*"; Json = '{"rules": [{"source": "NSX Manager", "destination": "NSX Manager", "ports": ["1"], "protocols": ["TCP"], "condition": {"allProducts": ["products_x"]}}]}' }
+    ) {
+        param($Message, $Json)
+        { Invoke-Custom $Json } | Should -Throw $Message
+    }
+    It 'accepts the example' {
+        $result = Invoke-Overview -Parameters @{ CustomRulesPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'firewall/custom-firewall-rules.example.json' }
+        $result.Warnings | Should -Not -Match 'correction'
+        $result.Rules.Product | Should -Contain 'Own rule'
     }
 }
 

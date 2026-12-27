@@ -1,0 +1,14 @@
+{
+  "endpoints": {
+    "Monitoring server": {"address": "192.0.2.200"},
+    "Management Workstations": {"address": ["198.51.100.0/28", "198.51.100.32/28"]}
+  },
+  "rules": [
+    {"source": "Monitoring server", "destination": "vCenter Server", "ports": ["443"], "protocols": ["TCP"], "purpose": "Monitoring"},
+    {"source": "Monitoring server", "destination": "NSX Manager", "ports": ["443", "9000-9010"], "protocols": ["TCP"], "purpose": "Monitoring", "condition": {"allProducts": ["products_nsx_manager"]}}
+  ],
+  "corrections": [
+    {"id": "6a06c7ec9044725e5fb7c26f", "ports": ["443"], "note": null, "reason": "Broadcom lists 433, probably a typo"},
+    {"id": "6a1656029044725e5fb7c2fa", "exclude": true, "reason": "SSH to NSX Manager is not allowed here"}
+  ]
+}
