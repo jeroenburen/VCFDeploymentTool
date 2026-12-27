@@ -7,8 +7,9 @@
 
       VCF JSON files      New-VcfDeploymentSpec.ps1 -Menu
       Firewall overview   New-VcfFirewallOverview.ps1
+      Firewall rules      Update-VcfFirewallRules.ps1
 
-    After a task you return to the menu. The menu only fills in parameters: it shows the equivalent command line,
+    After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Works in Windows PowerShell 5.1 and PowerShell 7.
 
 .EXAMPLE
@@ -26,14 +27,19 @@ function Read-Answer([string]$Question, [string]$Default) {
     return $answer.Trim()
 }
 
-function Read-Workbook {
-    # Suggests the newest workbook in the current folder. Accepts a path in quotes, as Windows copies it.
-    $newest = Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+function Read-ExistingFile([string]$Question, [string]$Default) {
+    # Asks until the file exists. Accepts a path in quotes, as Windows copies it.
     while ($true) {
-        $path = (Read-Answer 'Workbook (.xlsx)' $newest.Name).Trim('"', "'")
+        $path = (Read-Answer $Question $Default).Trim('"', "'")
         if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
         Write-Host "  Not found: $path" -ForegroundColor Red
     }
+}
+
+function Read-Workbook {
+    # Suggests the newest workbook in the current folder.
+    $newest = Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    return Read-ExistingFile 'Workbook (.xlsx)' $newest.Name
 }
 
 function Format-CommandLine([string]$Script, $Parameters) {
@@ -45,11 +51,11 @@ function Format-CommandLine([string]$Script, $Parameters) {
     return $line
 }
 
-# The menu, in this order. To add a task, add an entry:
+# The menu, in this order. A task whose script is not in this folder is left out. To add a task, add an entry:
 #   Script   the script to start, in the same folder as this one
 #   Input    asks the questions and returns the parameters for the script
 #   Guided   the script asks its own questions and shows its own command line
-$Tasks = @(
+$Tasks = @(@(
     @{
         Name = 'VCF JSON files'; Description = 'for the VCF Installer and SDDC Manager'
         Script = 'New-VcfDeploymentSpec.ps1'; Guided = $true
@@ -67,7 +73,24 @@ $Tasks = @(
             $parameters
         }
     }
-)
+    @{
+        Name = 'Firewall rules'; Description = 'update the port list from Broadcom'
+        Script = 'Update-VcfFirewallRules.ps1'
+        Input = {
+            Write-Host '  1) Update             - shows the changes and asks before it writes'
+            Write-Host '  2) Only show changes'
+            Write-Host '  3) Update from a file - for a computer without internet access'
+            Write-Host '  4) Save to a file     - download the list for option 3'
+            do { $choice = Read-Answer 'Choice' '1' } until ($choice -match '^[1-4]$')
+            switch ($choice) {
+                '1' { [ordered]@{} }
+                '2' { [ordered]@{ WhatIf = $true } }
+                '3' { [ordered]@{ InputPath = Read-ExistingFile 'Saved list' } }
+                '4' { [ordered]@{ SavePath = (Read-Answer 'Save as' '.\broadcom-ports.json').Trim('"', "'") } }
+            }
+        }
+    }
+) | Where-Object { Test-Path -LiteralPath (Join-Path $PSScriptRoot $_.Script) })
 
 while ($true) {
     Write-Host ''

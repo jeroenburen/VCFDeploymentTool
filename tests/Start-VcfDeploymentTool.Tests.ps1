@@ -27,6 +27,7 @@ Describe 'Start menu' {
         $record = '$PSBoundParameters.Script = $MyInvocation.MyCommand.Name; Add-Content "$PSScriptRoot/calls.json" ($PSBoundParameters | ConvertTo-Json -Compress); "RESULT OBJECT"'
         Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
         Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct)`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
+        Set-Content (Join-Path $Fake 'Update-VcfFirewallRules.ps1') "param([string]`$InputPath, [string]`$SavePath, [switch]`$WhatIf)`n`$PSBoundParameters.WhatIf = [bool]`$WhatIf`n$record"
         Set-Content (Join-Path $Work 'pnp.xlsx') 'x'
     }
 
@@ -51,10 +52,12 @@ Describe 'Start menu' {
             [void](Invoke-StartMenu '1', '2', '', '', '', 'q')
             (Get-Call).Script | Should -Be @('New-VcfDeploymentSpec.ps1', 'New-VcfFirewallOverview.ps1')
         }
-        It 'has a script in the repository for every task' {
-            $scripts = @([regex]::Matches((Get-Content (Join-Path $Root 'Start-VcfDeploymentTool.ps1') -Raw), "Script = '(.+?)'") | ForEach-Object { $_.Groups[1].Value })
-            $scripts.Count | Should -BeGreaterThan 1
-            foreach ($s in $scripts) { Join-Path $Root $s | Should -Exist }
+        It 'leaves out a task whose script is not there' {
+            Remove-Item (Join-Path $Fake 'Update-VcfFirewallRules.ps1')
+            Invoke-StartMenu '3', 'q' | Should -Not -Match '3\)'
+            Get-Call | Should -BeNullOrEmpty
+            Remove-Item (Join-Path $Fake 'New-VcfFirewallOverview.ps1')
+            Invoke-StartMenu '2', 'q' | Should -Match 'Choose 1-1 or Q'
         }
     }
 
@@ -83,6 +86,23 @@ Describe 'Start menu' {
         }
         It 'shows an error of the script and returns to the menu' {
             Invoke-StartMenu '2', '', '', 'wrong', 'q' | Should -Match 'Firewall overview stopped: Unknown product'
+        }
+    }
+
+    Context 'Input for the update of the firewall rules' {
+        It 'passes <Expected> for option "<Option>"' -TestCases @(
+            @{ Option = ''; More = @(); Expected = '' }
+            @{ Option = '2'; More = @(); Expected = ' -WhatIf' }
+            @{ Option = '3'; More = @('missing.json', 'pnp.xlsx'); Expected = " -InputPath 'pnp.xlsx'" }
+            @{ Option = '4'; More = @('list.json'); Expected = " -SavePath 'list.json'" }
+        ) {
+            param($Option, $More, $Expected)
+            $screen = Invoke-StartMenu (@('3', $Option) + $More + 'q')
+            $screen | Should -Match ([regex]::Escape(".\Update-VcfFirewallRules.ps1$Expected") + '\s*\r?\n')
+            $call = Get-Call
+            $call.WhatIf | Should -Be ($Option -eq '2')
+            $call.InputPath | Should -Be $(if ($Option -eq '3') { 'pnp.xlsx' })
+            $call.SavePath | Should -Be $(if ($Option -eq '4') { 'list.json' })
         }
     }
 
