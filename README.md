@@ -3,6 +3,7 @@
 `New-VcfDeploymentSpec.ps1` reads a VMware Cloud Foundation 9.1.1 / 9.1.2 Planning and Preparation Workbook and generates the JSON files for the VCF Installer and SDDC Manager.
 
 - The workbook (.xlsx) is read directly; Excel and extra modules are not needed.
+- Inputs are found by their cell name (defined name in Excel). Cells without a name are found by their section and label. Moved rows and columns do not matter.
 - Values that are not filled in are written as `MISSING: <what> ('<sheet>'!<cell>)` and listed in a report. Nothing is silently guessed.
 - The script never starts a deployment and never stretches a cluster. It only changes something in SDDC Manager when you use `-Commit` (see below).
 
@@ -36,6 +37,12 @@ The menu asks only for the input the chosen task needs, shows the command line f
 # All parameters
 Get-Help .\New-VcfDeploymentSpec.ps1 -Full
 ```
+
+## Other workbook versions
+
+The scripts use the cell names of the 9.1.1 / 9.1.2 workbook. When a cell name is not in your workbook, `New-VcfDeploymentSpec.ps1` looks for the section and label instead. The report then has a warning, `Cell names`, with the cells it used. Check those values.
+
+A value that is found neither by name nor by label is `MISSING`, or keeps its default when it is optional. The firewall overview has no such report, so check it more carefully with another workbook version.
 
 ## Tasks
 

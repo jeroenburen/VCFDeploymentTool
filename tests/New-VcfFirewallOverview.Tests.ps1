@@ -35,15 +35,17 @@ BeforeAll {
 
     function Invoke-Overview {
         # Builds a workbook with changed ACL keys and named values, and returns the result of the script.
-        param([hashtable]$Acl = @{}, [hashtable]$Names = @{}, [hashtable]$Parameters = @{})
+        param([hashtable]$Acl = @{}, [hashtable]$Names = @{}, [hashtable]$Parameters = @{}, [string[]]$AclColumns = @('A', 'B', 'D'), [string]$RuntimeIp)
         $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         $sheets = [ordered]@{ 'VCF ACL Summary' = @{}; 'Values & names' = @{} }
-        $row = 2
+        $row = 2; $keyColumn, $valueColumn, $sourceColumn = $AclColumns
+        $sheets['VCF ACL Summary']["${keyColumn}2"] = 'Key  (acl_*_calc Named Range)'; $sheets['VCF ACL Summary']["${valueColumn}2"] = 'Value'; $sheets['VCF ACL Summary']["${sourceColumn}2"] = 'Source / Notes'
+        if ($RuntimeIp) { $sheets['Deploy Management Domain'] = @{ P90 = $RuntimeIp; Q90 = 'VCF services runtime for VCF Automation' } }
         foreach ($key in $AclValues.Keys) {
             $row++
-            $sheets['VCF ACL Summary']["A$row"] = $key
-            $sheets['VCF ACL Summary']["B$row"] = if ($Acl.ContainsKey($key)) { $Acl[$key] } else { $AclValues[$key] }
-            $sheets['VCF ACL Summary']["D$row"] = switch ($key) { 'ip_mgmt_vc' { 'mgmt_vc_ip' } 'subnet_mgmt_vsan' { 'mgmt_az1_vsan_cidr' } default { '' } }
+            $sheets['VCF ACL Summary']["$keyColumn$row"] = $key
+            $sheets['VCF ACL Summary']["$valueColumn$row"] = if ($Acl.ContainsKey($key)) { $Acl[$key] } else { $AclValues[$key] }
+            $sheets['VCF ACL Summary']["$sourceColumn$row"] = switch ($key) { 'ip_mgmt_vc' { 'mgmt_vc_ip' } 'subnet_mgmt_vsan' { 'mgmt_az1_vsan_cidr' } default { '' } }
         }
         $all = $NameValues.Clone(); foreach ($key in $Names.Keys) { $all[$key] = $Names[$key] }
         $defined = @{}; $row = 0
@@ -60,6 +62,17 @@ BeforeAll {
     function Read-Entry([string]$Path, [string]$Entry) {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
         try { $reader = New-Object System.IO.StreamReader($zip.GetEntry($Entry).Open()); $reader.ReadToEnd(); $reader.Dispose() } finally { $zip.Dispose() }
+    }
+}
+
+Describe 'Moved cells' {
+    It 'finds the columns of the ACL sheet by their headers' {
+        $moved = Invoke-Overview -AclColumns 'C', 'D', 'F'
+        ($moved.Rules | ConvertTo-Json -Depth 5) -replace "!\w+", '' | Should -Be (((Invoke-Overview).Rules | ConvertTo-Json -Depth 5) -replace "!\w+", '')
+    }
+    It 'finds the address of the VCF Automation services runtime by its note' {
+        $result = Invoke-Overview -RuntimeIp '192.0.2.36'
+        ($result.Endpoints | Where-Object { $_.Address -like '*192.0.2.36*' }) | Should -Not -BeNullOrEmpty
     }
 }
 

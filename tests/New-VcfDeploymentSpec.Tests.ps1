@@ -7,12 +7,12 @@ BeforeAll {
 
     function Invoke-SpecScript {
         # Builds a workbook, runs the script on it and returns the script's result object.
-        param([hashtable]$Changes = @{}, [hashtable]$Parameters = @{})
+        param([hashtable]$Changes = @{}, [hashtable]$Parameters = @{}, [hashtable]$Workbook = @{})
         $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $folder | Out-Null
-        $workbook = Join-Path $folder 'workbook.xlsx'
-        New-TestWorkbook -Path $workbook -Changes $Changes
-        & $ScriptFile -WorkbookPath $workbook -OutputFolder (Join-Path $folder 'out') -Offline @Parameters 6>$null
+        $workbookPath = Join-Path $folder 'workbook.xlsx'
+        New-TestWorkbook -Path $workbookPath -Changes $Changes @Workbook
+        & $ScriptFile -WorkbookPath $workbookPath -OutputFolder (Join-Path $folder 'out') -Offline @Parameters 6>$null
     }
     function Read-Json([string]$Path) { Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json }
 }
@@ -82,7 +82,7 @@ Describe 'Workbook choices' {
         $spec.nsxtSpec.PSObject.Properties.Name | Should -Not -Contain 'nsxtAdminPassword'
         $spec.vcenterSpec.rootVcenterPassword | Should -Be 'Fictional-Vc-01!'
     }
-    It 'builds the stretch spec by default only when B17 is Include' {
+    It 'builds the stretch spec by default only when vSAN Stretched Cluster is Include' {
         (Invoke-SpecScript).StretchSpec | Should -BeNullOrEmpty
         (Invoke-SpecScript -Changes @{ 'Configure Management Domain' = @{ B17 = 'Include' } }).StretchSpec | Should -Exist
     }
@@ -154,6 +154,45 @@ Describe 'Stretch spec' {
         $spec.witnessSpec.vsanIp | Should -Be '203.0.113.200'
         $spec.networkSpec.nsxClusterSpec.ipAddressPoolsSpec[0].subnets[0].cidr | Should -Be '203.0.113.128/26'
         $spec.networkSpec.nsxClusterSpec.uplinkProfiles[0].transportVlan | Should -Be 206
+    }
+}
+
+Describe 'Cell names and labels' {
+    BeforeAll {
+        function Get-AllJson($Result) { foreach ($file in $Result.InstallerSpec, $Result.CommissionSpec, $Result.NetworkPoolSpec, $Result.StretchSpec) { Get-Content -LiteralPath $file -Raw } }
+        $all = @{ Task = 'All'; Stretch = 'Include' }
+        $normal = Invoke-SpecScript -Parameters $all
+    }
+
+    It 'gives the same JSON when <Name>' -TestCases @(
+        @{ Name = 'rows and columns moved'; Workbook = @{ MoveRows = 7; MoveColumns = 2 }; Report = $false }
+        @{ Name = 'the cells have no names'; Workbook = @{ NoNames = $true }; Report = $true }
+        @{ Name = 'the cells have no names and rows and columns moved'; Workbook = @{ NoNames = $true; MoveRows = 7; MoveColumns = 2 }; Report = $true }
+    ) {
+        param($Name, $Workbook, $Report)
+        $result = Invoke-SpecScript -Parameters $all -Workbook $Workbook
+        Get-AllJson $result | Should -Be (Get-AllJson $normal)
+        (Get-Content -LiteralPath $result.Report -Raw) -like '*cell name(s) are not in this workbook*' | Should -Be $Report
+    }
+    It 'reports no missing names for the normal workbook' {
+        Get-Content -LiteralPath $normal.Report -Raw | Should -Not -BeLike '*cell name(s) are not in this workbook*'
+    }
+    It 'gives the same deferred components when <Name>' -TestCases @(
+        @{ Name = 'rows and columns moved'; Workbook = @{ MoveRows = 7; MoveColumns = 2 } }
+        @{ Name = 'the cells have no names'; Workbook = @{ NoNames = $true } }
+    ) {
+        param($Name, $Workbook)
+        $parameters = @{ Task = 'Installer'; DeploymentOption = 'DeferredComponents' }
+        $expected = Get-Content -LiteralPath (Invoke-SpecScript -Parameters $parameters).InstallerSpec -Raw
+        Get-Content -LiteralPath (Invoke-SpecScript -Parameters $parameters -Workbook $Workbook).InstallerSpec -Raw | Should -Be $expected
+    }
+    It 'follows the cell name when a label has another text' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ J196 = 'Renamed label' } } -Parameters @{ Task = 'Installer' }
+        (Read-Json $result.InstallerSpec).vcenterSpec.vcenterHostname | Should -Be 'vc01.example.com'
+    }
+    It 'names the moved cell of a missing value' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L196 = '' } } -Parameters @{ Task = 'Installer' } -Workbook @{ MoveRows = 7; MoveColumns = 2 }
+        (Read-Json $result.InstallerSpec).vcenterSpec.vcenterHostname | Should -Be "MISSING: vCenter FQDN ('Deploy Management Domain'!N203)"
     }
 }
 

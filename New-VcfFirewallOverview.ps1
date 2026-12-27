@@ -51,8 +51,9 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.1 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.2 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
+    1.2  No fixed cells any more: values are found by their cell name, or by their key or note in the workbook.
     1.1  Own rules, corrections and addresses from custom-firewall-rules.json (-CustomRulesPath).
     1.0  First version.
 #>
@@ -67,7 +68,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.1'
+$ScriptVersion = '1.2'
 $AclSheet = 'VCF ACL Summary'
 $MainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 $RelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -189,7 +190,36 @@ function Get-Cell([string]$Sheet, [string]$Ref) {
 }
 function Get-Name([string]$Name) { $n = $Script:Names[$Name]; if ($n) { return Get-Cell $n.Sheet $n.Cell }; return $null }
 function Get-NameCell([string]$Name) { $n = $Script:Names[$Name]; if ($n) { return "'$($n.Sheet)'!$($n.Cell)" }; return $null }
-function Get-Acl([string]$Key) { if ($Script:AclRows.ContainsKey($Key)) { return Get-Cell $AclSheet "B$($Script:AclRows[$Key])" }; return $null }
+function Get-NextColumn([string]$Column, [int]$Offset) {
+    $n = 0; foreach ($ch in $Column.ToCharArray()) { $n = $n * 26 + [int]$ch - 64 }
+    return ConvertTo-ColumnName ($n + $Offset)
+}
+function Read-AclSheet {
+    # The row of every key, and the columns, which have the headers "Key (...)", "Value", "Type" and "Source / Notes".
+    [void](Get-Cell $AclSheet 'A1')
+    $cells = $Script:Sheets[$AclSheet]
+    $header = $cells.Keys | Where-Object { $cells[$_] -like 'Key *(*' } | Sort-Object { [int]($_ -replace '\D', '') } | Select-Object -First 1
+    if (-not $header) { throw "The sheet '$AclSheet' has no header 'Key'. Is this a VCF 9.1.1 or 9.1.2 Planning and Preparation Workbook?" }
+    $headerRow = $header -replace '\D', ''; $keyColumn = $header -replace '\d', ''
+    $Script:AclValue = $Script:AclSource = $null
+    foreach ($ref in $cells.Keys) {
+        if ($ref -match "^([A-Z]+)$headerRow$") { if ($cells[$ref] -eq 'Value') { $Script:AclValue = $Matches[1] } elseif ($cells[$ref] -like 'Source*') { $Script:AclSource = $Matches[1] } }
+    }
+    if (-not $Script:AclValue -or -not $Script:AclSource) { throw "The sheet '$AclSheet' has no header 'Value' or 'Source / Notes'." }
+    $Script:AclRows = @{}
+    foreach ($ref in $cells.Keys) { if ($ref -match "^$keyColumn(\d+)$") { $Script:AclRows[$cells[$ref]] = [int]$Matches[1] } }
+}
+function Get-AclCell([string]$Key) { return "'$AclSheet'!$Script:AclValue$($Script:AclRows[$Key])" }
+function Get-Acl([string]$Key) { if ($Script:AclRows.ContainsKey($Key)) { return Get-Cell $AclSheet "$Script:AclValue$($Script:AclRows[$Key])" }; return $null }
+function Find-NotedCell([string]$Sheet, [string]$Note) {
+    # A cell without a name: the value stands left of its text in the column Notes.
+    [void](Get-Cell $Sheet 'A1')
+    $cells = $Script:Sheets[$Sheet]
+    foreach ($ref in $cells.Keys) {
+        if (($cells[$ref] -replace '\s+', ' ') -eq $Note -and $ref -notmatch '^A\d') { return [pscustomobject]@{ Sheet = $Sheet; Cell = "$(Get-NextColumn ($ref -replace '\d', '') -1)$($ref -replace '\D', '')" } }
+    }
+    return $null
+}
 #endregion
 
 #region ---------- Products and conditions ----------
@@ -199,7 +229,7 @@ function Get-ProductChoices($ProductKeys) {
     foreach ($key in $ProductKeys) {
         $acl = Get-Acl $key
         $mgmt = $wld = $acl -eq 'Included'
-        $basis = "'$AclSheet'!B$($Script:AclRows[$key])"
+        $basis = Get-AclCell $key
         # Per domain: the named range that holds the choice. A name that does not exist leaves the ACL value.
         $perDomain = switch ($key) {
             'products_avi_load_balancer' { 'mgmt_avi_loadbalancer_result', 'wld_avi_loadbalancer_result' }
@@ -325,16 +355,16 @@ function Get-KeyValue([string]$Key) {
     # The workbook takes the Edge address out of its CIDR with a function that older Excel versions do not have.
     if (-not $value -and $Key -match '^ip_(mgmt|wld)_nsx_(en\d)$') { $value = "$(Get-Name "input_$($Matches[1])_az1_$($Matches[2])_mgmt_cidr")".Split('/')[0] }
     # This address has a cell in the workbook, but no name and no place on the ACL sheet.
-    if (-not $value -and $Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred) { $value = Get-Cell 'Deploy Management Domain' 'L380' }
+    if (-not $value -and $Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred) { if ($Script:VcfaRuntimeCell) { $value = Get-Cell $Script:VcfaRuntimeCell.Sheet $Script:VcfaRuntimeCell.Cell } }
     if (-not $value) { $value = if ($isAcl) { Get-Acl ($Key -replace '^ip_', 'fqdn_') } elseif ($Key -match '_ip$') { Get-Name ($Key -replace '_ip$', '_fqdn') } }
     return $value
 }
 
 function Get-InputNames([string]$Key) {
-    # Named ranges where someone may fill in a key, the input cells first. On the ACL sheet, column D has the name.
+    # Named ranges where someone may fill in a key, the input cells first. On the ACL sheet, the column Source / Notes has the name.
     $name = $Key
     if ($Script:AclRows.ContainsKey($Key)) {
-        $source = Get-Cell $AclSheet "D$($Script:AclRows[$Key])"
+        $source = Get-Cell $AclSheet "$Script:AclSource$($Script:AclRows[$Key])"
         if ($source -match 'Day-0:\s*(\w+).*Deferred:\s*(\w+).*Switch:\s*(\w+)') { $name = if ((Get-Name $Matches[3]) -eq 'Selected') { $Matches[2] } else { $Matches[1] } }
         else { $name = "$source" -replace '1\.\.16', '1' }
     }
@@ -342,9 +372,9 @@ function Get-InputNames([string]$Key) {
 }
 function Get-KeyCell([string]$Key) {
     # The cell where someone fills in this value: the input cell when it can be traced, otherwise the calculated one.
-    if ($Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred) { return "'Deploy Management Domain'!L380" }
+    if ($Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred -and $Script:VcfaRuntimeCell) { return "'$($Script:VcfaRuntimeCell.Sheet)'!$($Script:VcfaRuntimeCell.Cell)" }
     foreach ($n in (Get-InputNames $Key)) { $cell = Get-NameCell $n; if ($cell) { return $cell } }
-    if ($Script:AclRows.ContainsKey($Key)) { return "'$AclSheet'!B$($Script:AclRows[$Key])" }
+    if ($Script:AclRows.ContainsKey($Key)) { return Get-AclCell $Key }
     return "named range $Key"
 }
 
@@ -577,9 +607,8 @@ $Script:Resolved = @{}
 Open-Workbook $WorkbookPath
 try {
     if (-not $Script:SheetFiles.ContainsKey($AclSheet)) { throw "The workbook has no '$AclSheet' sheet. Is this the VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook?" }
-    $Script:AclRows = @{}
-    [void](Get-Cell $AclSheet 'A1')
-    foreach ($ref in $Script:Sheets[$AclSheet].Keys) { if ($ref -match '^A(\d+)$') { $Script:AclRows[$Script:Sheets[$AclSheet][$ref]] = [int]$Matches[1] } }
+    Read-AclSheet
+    $Script:VcfaRuntimeCell = Find-NotedCell 'Deploy Management Domain' 'VCF services runtime for VCF Automation'
     if ((Get-Acl 'products_sddc_manager') -ne 'Included') { throw "The '$AclSheet' sheet has no calculated values. Open the workbook in Excel, save it and try again." }
 
     $option = Get-Name 'vcf_granular_option_chosen'
