@@ -1,0 +1,167 @@
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+# Runs the script with -Offline against a generated workbook with fictional data; nothing connects to a network.
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'TestWorkbook.ps1')
+    $ScriptFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'New-VcfDeploymentSpec.ps1'
+
+    function Invoke-SpecScript {
+        # Builds a workbook, runs the script on it and returns the script's result object.
+        param([hashtable]$Changes = @{}, [hashtable]$Parameters = @{})
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $workbook = Join-Path $folder 'workbook.xlsx'
+        New-TestWorkbook -Path $workbook -Changes $Changes
+        & $ScriptFile -WorkbookPath $workbook -OutputFolder (Join-Path $folder 'out') -Offline @Parameters 6>$null
+    }
+    function Read-Json([string]$Path) { Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json }
+}
+
+Describe 'Installer spec for a new fleet' {
+    BeforeAll {
+        $result = Invoke-SpecScript -Parameters @{ Task = 'Installer' }
+        $spec = Read-Json $result.InstallerSpec
+    }
+
+    It 'has no failed checks and only misses the ESX thumbprints' {
+        $result.Failed | Should -Be 0
+        $result.Missing | Should -Be 4
+        $spec.hostSpecs | ForEach-Object { $_.sslThumbprint | Should -BeLike 'MISSING: SSL thumbprint of *' }
+    }
+    It 'writes the general values' {
+        $spec.workflowType | Should -Be 'VCF'
+        $spec.sddcId | Should -Be 'test-m01'
+        $spec.version | Should -Be '9.1.2.0'
+        $spec.ceipEnabled | Should -BeFalse
+        $spec.dnsSpec.nameservers | Should -Be @('192.0.2.4', '192.0.2.5')
+    }
+    It 'splits a CIDR gateway into subnet and gateway' {
+        $vmotion = $spec.networkSpecs | Where-Object networkType -EQ 'VMOTION'
+        $vmotion.subnet | Should -Be '198.51.100.0/26'
+        $vmotion.gateway | Should -Be '198.51.100.1'
+        $vmotion.vlanId | Should -Be 104
+        $vmotion.includeIpAddressRanges[0].endIpAddress | Should -Be '198.51.100.17'
+    }
+    It 'follows the uplink states of the port group' {
+        $mgmt = $spec.networkSpecs | Where-Object networkType -EQ 'MANAGEMENT'
+        $mgmt.activeUplinks | Should -Be @('uplink1')
+        $mgmt.standbyUplinks | Should -Be @('uplink2')
+    }
+    It 'puts the overlay transport zone on the switch for NSX traffic' {
+        $spec.dvsSpecs.dvsName | Should -Be @('test-vds01', 'test-vds02')
+        $spec.dvsSpecs[0].PSObject.Properties.Name | Should -Not -Contain 'nsxtSwitchConfig'
+        $spec.dvsSpecs[1].nsxtSwitchConfig.transportZones[0].name | Should -Be 'overlay-tz-mgmt-nsxt'
+    }
+    It 'writes the appliance sizes' {
+        $spec.vcenterSpec.vmSize | Should -Be 'medium'
+        $spec.vcenterSpec.storageSize | Should -Be 'lstorage'
+        $spec.nsxtSpec.nsxtManagerSize | Should -Be 'large'
+    }
+    It 'expands the VCF Automation IP range' {
+        $spec.vcfAutomationSpec.ipPool | Should -Be @('192.0.2.85', '192.0.2.86', '192.0.2.87', '192.0.2.88', '192.0.2.89')
+    }
+}
+
+Describe 'Workbook choices' {
+    It 'uses workflowType <Workflow> for <Option>' -TestCases @(
+        @{ Option = 'Deploy a VCF Instance in an existing VCF fleet'; Workflow = 'VCF_EXTEND' }
+        @{ Option = 'Deploy deferred components'; Workflow = 'VCF_COMPLETE' }
+    ) {
+        param($Option, $Workflow)
+        $result = Invoke-SpecScript -Changes @{ 'VCF & VVF Planning' = @{ J19 = $Option } } -Parameters @{ Task = 'Installer' }
+        (Read-Json $result.InstallerSpec).workflowType | Should -Be $Workflow
+    }
+    It 'leaves out the deferred components' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L47 = 'Selected' } } -Parameters @{ Task = 'Installer' }
+        $names = (Read-Json $result.InstallerSpec).PSObject.Properties.Name
+        foreach ($n in 'vcfOperationsSpec', 'vcfOperationsCollectorSpec', 'vcfAutomationSpec', 'licenseServerSpec') { $names | Should -Not -Contain $n }
+    }
+    It 'leaves out most passwords when they are auto-generated' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L81 = 'Selected' } } -Parameters @{ Task = 'Installer' }
+        $spec = Read-Json $result.InstallerSpec
+        $spec.nsxtSpec.PSObject.Properties.Name | Should -Not -Contain 'nsxtAdminPassword'
+        $spec.vcenterSpec.rootVcenterPassword | Should -Be 'Fictional-Vc-01!'
+    }
+    It 'builds the stretch spec by default only when B17 is Include' {
+        (Invoke-SpecScript).StretchSpec | Should -BeNullOrEmpty
+        (Invoke-SpecScript -Changes @{ 'Configure Management Domain' = @{ B17 = 'Include' } }).StretchSpec | Should -Exist
+    }
+    It 'rejects an unsupported deployment option' {
+        { Invoke-SpecScript -Changes @{ 'VCF & VVF Planning' = @{ J19 = 'Something else' } } } | Should -Throw '*is not supported*'
+    }
+}
+
+Describe 'Missing and wrong values' {
+    It 'names the cell of a missing value in the JSON and the report' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L196 = '' } } -Parameters @{ Task = 'Installer' }
+        $expected = "MISSING: vCenter FQDN ('Deploy Management Domain'!L196)"
+        (Read-Json $result.InstallerSpec).vcenterSpec.vcenterHostname | Should -Be $expected
+        Get-Content -LiteralPath $result.Report -Raw | Should -BeLike "*| vCenter FQDN | 'Deploy Management Domain'!L196 |*"
+    }
+    It 'fails on <Name>' -TestCases @(
+        @{ Name = 'an IP range that is too small'; Cells = @{ L134 = '198.51.100.12' }; Text = '3 addresses for 4 hosts' }
+        @{ Name = 'an IP range outside the subnet'; Cells = @{ L133 = '203.0.113.10'; L134 = '203.0.113.17' }; Text = 'outside 198.51.100.0/26' }
+        @{ Name = 'a vmnic that is used twice'; Cells = @{ L242 = 'vmnic0' }; Text = 'used twice: vmnic0' }
+        @{ Name = 'a password that is too short'; Cells = @{ L313 = 'Short-01!' }; Text = 'length 9; must be at least 15' }
+    ) {
+        param($Name, $Cells, $Text)
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = $Cells } -Parameters @{ Task = 'Installer' }
+        $result.Failed | Should -Be 1
+        Get-Content -LiteralPath $result.Report -Raw | Should -BeLike "*$Text*"
+    }
+}
+
+Describe 'Commissioning' {
+    BeforeAll { $result = Invoke-SpecScript -Parameters @{ Task = 'Commission'; Commit = $true } }
+
+    It 'writes the hosts as a JSON array' {
+        $hosts = Read-Json $result.CommissionSpec
+        @($hosts).Count | Should -Be 4
+        $hosts[0].fqdn | Should -Be 'az2-esx01.example.com'
+        $hosts[0].storageType | Should -Be 'VSAN_ESA'
+        $hosts[0].networkPoolName | Should -Be 'test-az2-pool'
+    }
+    It 'writes the network pool' {
+        $pool = Read-Json $result.NetworkPoolSpec
+        $pool.networks.type | Should -Be @('VMOTION', 'VSAN')
+        $pool.networks[1].ipPools[0].start | Should -Be '203.0.113.70'
+    }
+    It 'changes nothing with -Offline, not even with -Commit' {
+        $result.PoolCreated | Should -BeFalse
+        $result.HostsCommissioned | Should -BeFalse
+    }
+}
+
+Describe 'Stretch spec' {
+    BeforeAll {
+        $result = Invoke-SpecScript -Parameters @{ Task = 'Stretch' }
+        $spec = (Read-Json $result.StretchSpec).clusterUpdateSpec.clusterStretchSpec
+    }
+
+    It 'has the AZ2 hosts with their IDs from the workbook' {
+        $spec.hostSpecs.hostName | Should -Be @(1..4 | ForEach-Object { "az2-esx0$_.example.com" })
+        $spec.hostSpecs[3].id | Should -Be '00000000-0000-4000-8000-000000000004'
+    }
+    It 'has the witness and the AZ2 TEP pool' {
+        $spec.witnessSpec.fqdn | Should -Be 'witness01.example.com'
+        $spec.witnessSpec.vsanIp | Should -Be '203.0.113.200'
+        $spec.networkSpec.nsxClusterSpec.ipAddressPoolsSpec[0].subnets[0].cidr | Should -Be '203.0.113.128/26'
+        $spec.networkSpec.nsxClusterSpec.uplinkProfiles[0].transportVlan | Should -Be 206
+    }
+}
+
+Describe 'Output files' {
+    It 'replaces every password in the redacted copy' {
+        $result = Invoke-SpecScript -Parameters @{ Task = 'Installer'; RedactPasswords = $true }
+        $redacted = Get-Content -LiteralPath ($result.InstallerSpec -replace '\.json$', '.redacted.json') -Raw
+        $redacted | Should -Not -BeLike '*Fictional-*'
+        $redacted | Should -BeLike '*<REDACTED>*'
+        Get-Content -LiteralPath $result.Report -Raw | Should -Not -BeLike '*Fictional-*'
+    }
+    It 'writes to a run folder, or directly to the output folder with -Overwrite' {
+        $run = Split-Path (Invoke-SpecScript).Report -Parent
+        Split-Path $run -Leaf | Should -Match '^test-m01-\d{8}-\d{6}$'
+        $fixed = Split-Path (Invoke-SpecScript -Parameters @{ Overwrite = $true }).Report -Parent
+        Split-Path $fixed -Leaf | Should -Be 'out'
+    }
+}

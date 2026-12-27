@@ -1,1 +1,92 @@
-# VCFDeploymentTool
+# VCF Deployment Tool
+
+`New-VcfDeploymentSpec.ps1` reads a VMware Cloud Foundation 9.1.1 / 9.1.2 Planning and Preparation Workbook and generates the JSON files for the VCF Installer and SDDC Manager.
+
+- The workbook (.xlsx) is read directly; Excel and extra modules are not needed.
+- Values that are not filled in are written as `MISSING: <what> ('<sheet>'!<cell>)` and listed in a report. Nothing is silently guessed.
+- The script never starts a deployment and never stretches a cluster. It only changes something in SDDC Manager when you use `-Commit` (see below).
+
+An overview of the required firewall rules is planned, but not part of the script yet.
+
+## Requirements
+
+- Windows PowerShell 5.1 or PowerShell 7. Tested on PowerShell 7 on Linux; not yet on 5.1 or against a real environment.
+- A filled-in VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook from Broadcom. Save it in Excel first: the script reads the saved cell values.
+
+## Quick start
+
+```powershell
+# Guided start: asks for the workbook and the options, and shows the command line for next time
+.\New-VcfDeploymentSpec.ps1 -Menu
+
+# Build the JSON files from the workbook only, without any network connection
+.\New-VcfDeploymentSpec.ps1 -WorkbookPath .\pnp.xlsx -Offline
+
+# All parameters
+Get-Help .\New-VcfDeploymentSpec.ps1 -Full
+```
+
+## Tasks
+
+| `-Task` | Result |
+|---|---|
+| `Installer` | VCF Installer JSON for a new fleet (`VCF`), a new instance in an existing fleet (`VCF_EXTEND`) or deferred components (`VCF_COMPLETE`), as chosen in the workbook |
+| `Commission` | JSON for the hosts of the second availability zone (AZ2) and their network pool |
+| `Stretch` | JSON to stretch the management cluster, with IDs from SDDC Manager |
+| `All` | Installer and Commission, plus Stretch when vSAN Stretched Cluster is set to Include in the workbook |
+| (none) | Installer, plus Stretch when vSAN Stretched Cluster is set to Include in the workbook |
+
+Without `-Offline` the script also reads SSL thumbprints and checks DNS, SDDC Manager and vCenter where the task needs them.
+
+### Validating
+
+```powershell
+# Validate the installer spec on the VCF Installer, before bring-up
+.\New-VcfDeploymentSpec.ps1 -WorkbookPath .\pnp.xlsx -Task Installer -ValidateInstallerSpec `
+    -InstallerFqdn installer.example.com -InstallerCredential (Get-Credential admin@local)
+
+# Validate the stretch spec on SDDC Manager, after commissioning the hosts
+.\New-VcfDeploymentSpec.ps1 -WorkbookPath .\pnp.xlsx -Task Stretch -ValidateStretchSpec `
+    -Credential (Get-Credential administrator@vsphere.local)
+```
+
+Validation is skipped while a spec still has `MISSING` values. Use `-SkipCertificateCheck` for self-signed certificates.
+
+### Commissioning hosts
+
+`-Task Commission` only validates the hosts on SDDC Manager. With `-Commit` it also creates the network pool if it does not exist and commissions the hosts. You confirm each change first; `-WhatIf` shows what would happen.
+
+```powershell
+.\New-VcfDeploymentSpec.ps1 -WorkbookPath .\pnp.xlsx -Task Commission -Commit
+```
+
+## Output
+
+Every run writes its JSON files and a report (`<sddcId>-report.md`) to a new folder, `vcf-specs\<sddcId>-<yyyyMMdd-HHmmss>\`. Use `-OutputFolder` for another location and `-Overwrite` to write directly to that folder.
+
+> **The JSON files can contain plain-text passwords.** Delete run folders you no longer need. `-RedactPasswords` also writes copies without passwords; the originals stay. `.gitignore` leaves `vcf-specs/` and `.xlsx` files out of this repository.
+
+## Not supported yet
+
+- LAG uplinks
+- NFS and FC as principal storage
+- Dual stack (IPv4 and IPv6)
+- Reusing existing vCenter, NSX or VCF Operations components in a new fleet
+- Deferred components on NSX segments
+
+A dedicated VCF management network is written as network type `FLEET_MANAGEMENT`. It is in the API schema but not in Broadcom's examples, so check it with the installer validation, or use `-VcfManagementNetworkAs XRegion`.
+
+## Tests
+
+The tests need [Pester](https://pester.dev) 5. They generate a small workbook with fictional data and run the script with `-Offline`, so they need no Broadcom workbook and no environment.
+
+```powershell
+Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -SkipPublisherCheck
+Invoke-Pester .\tests
+```
+
+They do not cover the parts that connect to SDDC Manager, vCenter, the VCF Installer or hosts.
+
+## License
+
+[MIT](LICENSE)
