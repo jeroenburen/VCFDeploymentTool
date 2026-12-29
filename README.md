@@ -42,7 +42,9 @@ Get-Help .\New-VcfDeploymentSpec.ps1 -Full
 
 The scripts use the cell names of the 9.1.1 / 9.1.2 workbook. When a cell name is not in your workbook, `New-VcfDeploymentSpec.ps1` looks for the section and label instead. The report then has a warning, `Cell names`, with the cells it used. Check those values.
 
-A value that is found neither by name nor by label is `MISSING`, or keeps its default when it is optional. The firewall overview writes `MISSING` for an address it cannot find, and warns about choices it cannot find.
+A value that is found neither by name nor by label is `MISSING`, or keeps its default when it is optional. The warning `Cells not found` lists all of them.
+
+The firewall overview uses only the cell names. It warns about every name it cannot find, for choices and for other values.
 
 ## Tasks
 

@@ -10,7 +10,7 @@ BeforeAll {
         mgmt_domain_deployment_type_chosen = 'VMware Cloud Foundation'; vcf_granular_option_chosen = 'Deploy a new VCF fleet'; input_mgmt_sddc_domain = 'test-m01'
         mgmt_domain_vcf_automation_later_chosen = 'Unselected'; mgmt_domain_ops_automation_later_chosen = 'Unselected'; mgmt_domain_vcf_operations_ha_mode_chosen = 'High Availability (Three-Node)'
         mgmt_stretched_cluster_result = 'Excluded'; wld_stretched_cluster_result = 'Excluded'; wld_domain_result = 'Excluded'; mgmt_principal_storage_chosen = 'vSAN-ESA'; wld_principal_storage_chosen = 'vSAN-ESA'
-        mgmt_vns_result = 'Excluded'; wld_bgp_result = 'Excluded'; mgmt_avi_loadbalancer_result = 'Excluded'; wld_avi_loadbalancer_result = 'Excluded'
+        cluster_result = 'Excluded'; mgmt_dual_stack_networking_chosen = 'Unselected'; mgmt_vns_result = 'Excluded'; wld_bgp_result = 'Excluded'; mgmt_avi_loadbalancer_result = 'Excluded'; wld_avi_loadbalancer_result = 'Excluded'
         mgmt_supervisor_result = 'Excluded'; wld_iaas_result = 'Excluded'; mgmt_hcx_result = 'Excluded'; wld_hcx_result = 'Excluded'
         mgmt_nsxt_federation_result = 'Excluded'; wld_nsxt_federation_result = 'Excluded'; flt_logs_result = 'Excluded'; flt_net_result = 'Excluded'
         flt_vidb_identity_provider_chosen = 'AD/LDAP'; flt_vidb_result = 'Excluded'; flt_vidb_vip_ip = 'Value Missing'; input_flt_vidb_vip_ip = ''; input_flt_vidb_vip_fqdn = ''
@@ -86,6 +86,20 @@ Describe 'Hidden sheets' {
         $warning = $result.Warnings | Where-Object { $_ -like 'The visible sheets do not say*' }
         $warning | Should -Not -Match 'products_dsm|products_vdefend'
         $result.Products.products_dsm.Mgmt | Should -BeTrue
+    }
+    It 'reports input cells that are not found, also optional ones' {
+        $result = Invoke-Overview -Without 'input_region_dns2_ip', 'input_mgmt_az1_host4_mgmt_ip'
+        $warning = $result.Warnings | Where-Object { $_ -like '*input cell(s) are not on a visible sheet*' }
+        $warning | Should -BeLike '*input_mgmt_az1_host4_mgmt_ip*input_region_dns2_ip*'
+        ($result.Endpoints | Where-Object Name -EQ 'ESX').Address | Should -Be "192.0.2.101`n192.0.2.102"
+    }
+    It 'does not report input cells that are only empty' {
+        $warning = (Invoke-Overview).Warnings | Where-Object { $_ -like '*input cell(s) are not on a visible sheet*' }
+        $warning | Should -Not -Match 'input_region_dns2_ip|input_mgmt_vc'
+    }
+    It 'uses the host names of the second availability zone when the IP addresses are empty' {
+        $result = Invoke-Overview -Names @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_az2_host1_mgmt_ip = ''; input_mgmt_az2_host1_fqdn = 'esx11.example.com' }
+        ($result.Endpoints | Where-Object Name -EQ 'ESX').Address | Should -BeLike '*esx11.example.com*'
     }
     It 'reports a choice that is only on a hidden sheet' {
         $result = Invoke-Overview -HiddenNames @{ flt_logs_result = 'Included' }
