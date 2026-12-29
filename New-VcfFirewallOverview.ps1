@@ -58,7 +58,7 @@
 
     1.4  Rules that stay within one subnet are left out. ESX management rules for the vSAN witness. Rules that are
          not in Broadcom's list, such as SFTP backup (additionalRules in the port list). The column with the ids of
-         the rules is now called Change Request.
+         the rules is replaced by an empty column Change Request.
     1.3  Hidden sheets are not read. Products that the visible sheets do not mention are reported.
          Cells that are not in the workbook are reported, also when they are optional.
     1.2  No fixed cells any more: values are found by their cell name, or by their note in the workbook.
@@ -826,7 +826,7 @@ $ruleRows.Add(@('No.', 'Status', 'Domain', 'Source', 'Source address', 'Destinat
 $n = 0
 foreach ($r in $rows) {
     $n++
-    $ruleRows.Add(@($n, @{ Text = $r.Status; Style = $statusStyle[$r.Status] }, $domainText[$r.Domain], $r.Source, (& $addressCell $r.SourceAddress), $r.Destination, (& $addressCell $r.DestinationAddress), $r.Protocol, $r.Port, $r.Period, $r.Condition, $r.Purpose, $r.Remarks, $r.Addresses, $r.Product, $r.RuleIds))
+    $ruleRows.Add(@($n, @{ Text = $r.Status; Style = $statusStyle[$r.Status] }, $domainText[$r.Domain], $r.Source, (& $addressCell $r.SourceAddress), $r.Destination, (& $addressCell $r.DestinationAddress), $r.Protocol, $r.Port, $r.Period, $r.Condition, $r.Purpose, $r.Remarks, $r.Addresses, $r.Product, ''))
 }
 
 $conditionRows = New-Object System.Collections.Generic.List[object]
@@ -882,7 +882,7 @@ $summary.Add((& $h 'How to read this overview'))
 foreach ($text in @(
         "Rules inside one appliance or cluster ($internal in the port list) are left out."
         'A rule is left out when all its addresses are in one subnet of the workbook. It is listed when an address is missing, is a host name, or is in another subnet, such as that of the second availability zone.'
-        'The column Change Request has the ids of the rules in the port list. Rules with an id that starts with "added-" are not in the list of Broadcom.'
+        'The column Change Request is empty, for your own change numbers.'
         'A rule between two components with an address per domain is listed within each domain, not between the management and the workload domain.'
         'For ESX, vMotion and vSAN the host addresses or the pool are listed. The subnet is used when those are not filled in.'
         'Additional racks, additional clusters and disaster recovery sites in the workbook are not covered.'
