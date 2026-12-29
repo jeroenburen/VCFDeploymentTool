@@ -227,6 +227,20 @@ Describe 'Cell names and labels' {
 }
 
 Describe 'Output files' {
+    It 'indents every JSON file with 4 spaces per level' {
+        $installer = Invoke-SpecScript -Parameters @{ Task = 'Installer'; RedactPasswords = $true }
+        $commission = Invoke-SpecScript -Parameters @{ Task = 'Commission' }
+        $files = @($installer.InstallerSpec, ($installer.InstallerSpec -replace '\.json$', '.redacted.json'), $commission.CommissionSpec)
+        foreach ($file in $files) {
+            $level = 0
+            foreach ($line in [IO.File]::ReadAllLines($file)) {
+                if ($line -match '^\s*[}\]]') { $level-- }
+                $line | Should -Match "^ {$(4 * $level)}\S"
+                if ($line -match '[{\[]$') { $level++ }
+            }
+            $level | Should -Be 0
+        }
+    }
     It 'replaces every password in the redacted copy' {
         $result = Invoke-SpecScript -Parameters @{ Task = 'Installer'; RedactPasswords = $true }
         $redacted = Get-Content -LiteralPath ($result.InstallerSpec -replace '\.json$', '.redacted.json') -Raw
