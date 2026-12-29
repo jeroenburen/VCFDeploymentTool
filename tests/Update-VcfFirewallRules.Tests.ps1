@@ -109,6 +109,13 @@ Describe 'Update-VcfFirewallRules' {
         $moved.destinationAddressKeys.mgmt | Should -Be 'subnet_mgmt_edge_overlay'
         (Get-Rule $result '6a06c7ec9044725e5fb7c26f').note | Should -BeLike 'Broadcom lists 433*Review: changed by Broadcom*'
     }
+    It 'keeps the rules that Broadcom does not have' {
+        $result = Invoke-Update -Edit { param($List) (Get-Listing $List '6a02fd434aec70d0faf927d4').port = '2222' }
+        $result.Written | Should -BeTrue
+        $result.Rules.additionalRules.id | Should -Contain 'added-sftp-sddc-manager'
+        $start = $RealText.IndexOf('"additionalRules"')
+        $result.Text.Substring($result.Text.IndexOf('"additionalRules"')) | Should -BeExactly $RealText.Substring($start)
+    }
     It 'recognises a rule that has a new id' {
         $result = Invoke-Update { param($l) (Get-Listing $l '6a1656049044725e5fb7c321').id = 'renumbered' }
         $result.Added.Count + $result.Removed.Count | Should -Be 0

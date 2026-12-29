@@ -18,7 +18,8 @@
       Check       Applies, but the port or the endpoint is uncertain; see Remarks
 
     Nothing is silently guessed: an address that is not in the workbook is written as MISSING (it belongs in the
-    workbook) or TO FILL IN (it is not a workbook value). Rules inside one appliance or cluster are left out.
+    workbook) or TO FILL IN (it is not a workbook value). Rules inside one appliance or cluster are left out, and so
+    are rules with all their addresses in one subnet of the workbook.
 
     Hidden sheets are not read. The overview names the products that the visible sheets do not mention.
 
@@ -53,8 +54,11 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.3 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.4 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
+    1.4  Rules that stay within one subnet are left out. ESX management rules for the vSAN witness. Rules that are
+         not in Broadcom's list, such as SFTP backup (additionalRules in the port list). The column with the ids of
+         the rules is now called Change Request.
     1.3  Hidden sheets are not read. Products that the visible sheets do not mention are reported.
          Cells that are not in the workbook are reported, also when they are optional.
     1.2  No fixed cells any more: values are found by their cell name, or by their note in the workbook.
@@ -72,9 +76,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.3'
+$ScriptVersion = '1.4'
 $MainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 $RelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+# The other side of the ESX management rules that also apply to a vSAN witness
+$WitnessPeers = 'vCenter Server Management IP address', 'Management Workstations', 'DNS Resolvers', 'NTP Server', 'Software Depot',
+    'VCF Operations for Logs Management IP address', 'Microsoft Active Directory Domain Controllers', 'SNMP Management System'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
 #region ---------- Own rules and corrections ----------
@@ -469,7 +476,8 @@ function Resolve-Endpoint([string]$Name, [string]$Domain, $Override) {
     if ($Override -and "$($Override.mgmt)" -match 'overlay') { $Name += ' (overlay network)' }
     if (-not $endpoint) { throw "Endpoint '$Name' is not in the port list." }
     $result = [pscustomobject]@{ Name = $Name; Id = $Name.ToLowerInvariant(); Type = $endpoint.type; Domain = 'Shared'; Address = "TO FILL IN: $Name"; Complete = $false; Where = ''; Note = $endpoint.note; Verify = [bool]$endpoint.verify }
-    if ($endpoint.address -and -not $Override) { $result.Address = @($endpoint.address) -join "`n"; $result.Complete = $true }
+    # An address of your own also replaces a workbook address for the whole environment, but not that of an overlay network.
+    if ($endpoint.address -and (-not $Override -or $Override.shared)) { $result.Address = @($endpoint.address) -join "`n"; $result.Complete = $true }
     elseif ($Override -or $endpoint.type -eq 'workbook') {
         $sets = if ($Override) { $Override } else { $endpoint.addressKeys }
         $d = $Domain.ToLowerInvariant()
@@ -497,6 +505,68 @@ function Resolve-Endpoint([string]$Name, [string]$Domain, $Override) {
     return $result
 }
 function Get-KeyLabel([string]$Key) { return (($Key -replace '^(input_|ip_|fqdn_|subnet_)+', '') -replace '_ip$', '' -replace '_', ' ') }
+
+function Get-Segments {
+    # The subnets on the visible sheets that are one segment (VLAN). Address blocks, such as those of a VPC, are not.
+    $found = @{}
+    foreach ($name in $Script:Names.Keys) {
+        if ($name -notmatch '^input_((mgmt|wld)_az[12]_(mgmt|mgmt_vm|vcf_mgmt|vmotion|vsan|principal_storage|secondary_storage|host_overlay|edge_overlay|rtep_overlay|en\d_mgmt)|(mgmt|wld)_witnessaz_mgmt)_(gateway_cidr|cidr|network)$|^input_(flt|vcf)_\w+_gateway_cidr$') { continue }
+        $text = Get-Name $name
+        if ($text -and $name -match '_network$') { $text = Join-NetworkMask $text (Get-Name ($name -replace '_network$', '_mask')) }
+        $subnet = ConvertTo-Subnet $text
+        if ($subnet) { $found[$subnet] = $true }
+    }
+    foreach ($subnet in $found.Keys) {
+        $ip, $bits = $subnet.Split('/'); $first = ConvertTo-IPNumber $ip
+        [pscustomobject]@{ Subnet = $subnet; First = $first; Last = $first + [int64][math]::Pow(2, 32 - [int]$bits) - 1 }
+    }
+}
+function Get-AddressSegment([string]$Address) {
+    # The segment that holds every line of an address. $null when that is not certain, for example for a host name.
+    $result = $null
+    foreach ($line in ($Address -split "`n")) {
+        if ($line -match '/') {
+            $subnet = ConvertTo-Subnet $line; if (-not $subnet) { return $null }
+            $ip, $bits = $subnet.Split('/'); $first = ConvertTo-IPNumber $ip; $last = $first + [int64][math]::Pow(2, 32 - [int]$bits) - 1
+        }
+        else { $ends = $line.Split('-'); $first = ConvertTo-IPNumber $ends[0]; $last = ConvertTo-IPNumber $ends[-1] }
+        if ($null -eq $first -or $null -eq $last) { return $null }
+        # The smallest subnet counts when one is part of another
+        $segment = $Script:Segments | Where-Object { $_.First -le $first -and $_.Last -ge $last } | Sort-Object { $_.Last - $_.First } | Select-Object -First 1
+        if (-not $segment -or ($result -and $segment.Subnet -ne $result)) { return $null }
+        $result = $segment.Subnet
+    }
+    return $result
+}
+function Test-SameSegment($Source, $Destination) {
+    if (-not $Source.Complete -or -not $Destination.Complete) { return $false }
+    $segments = foreach ($address in $Source.Address, $Destination.Address) {
+        if (-not $Script:SegmentOf.ContainsKey($address)) { $Script:SegmentOf[$address] = Get-AddressSegment $address }
+        "$($Script:SegmentOf[$address])"
+    }
+    return [bool]$segments[0] -and $segments[0] -eq $segments[1]
+}
+
+function Get-WitnessRule($Rule, [string]$Domain) {
+    # The vSAN witness is an ESX host outside the cluster. Gives the ESX management rule with the witness in the place
+    # of the hosts, or nothing when the rule is not for a witness. Broadcom's list has only its vSAN traffic.
+    $hosts = 'ESX Management IP addresses'; $witness = 'vSAN Witness IP address'
+    if ($Rule.product -notin 'ESX', 'vCenter' -or $Rule.condition.when -eq 'Auto Deploy is used') { return }
+    $side, $other = if ($Rule.source -eq $hosts) { 'source', 'destination' } elseif ($Rule.destination -eq $hosts) { 'destination', 'source' } else { return }
+    if ($Rule.$other -notin $WitnessPeers) { return }
+    if (-not (Test-Product 'products_vsan' $Domain) -or (Get-FlagState 'condition_vsan_witness' $Domain) -ne 'true') { return }
+    $copy = $Rule | Select-Object *
+    $copy.$side = $witness
+    $copy.purpose = "$($Rule.purpose) (vSAN witness)"
+    # The witness site can have its own DNS and NTP servers
+    $kind = if ($Rule.$other -eq 'DNS Resolvers') { 'dns{0}_ip' } elseif ($Rule.$other -eq 'NTP Server') { 'ntp{0}_server' }
+    if ($kind -and -not $Script:Rules.endpoints.($Rule.$other).address) {
+        $d = $Domain.ToLowerInvariant()
+        $keys = @(1, 2 | ForEach-Object { "input_${d}_witness_$($kind -f $_)" } | Where-Object { Get-Name $_ })
+        if ($keys.Count) { $copy | Add-Member -NotePropertyName "${other}AddressKeys" -NotePropertyValue ([pscustomobject]@{ $d = $keys }) -Force }
+    }
+    return $copy
+}
 
 function Get-RuleDomains($Rule) {
     # A rule with an address per domain gives a row per domain; otherwise one row for the whole environment.
@@ -626,6 +696,7 @@ function Write-Xlsx([string]$Path, $Sheets) {
 #region ---------- Main ----------
 if (-not $RulesPath) { $RulesPath = Join-Path (Join-Path $PSScriptRoot 'firewall') 'vcf-9.1-firewall-rules.json' }
 $Script:Rules = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $RulesPath).ProviderPath) | ConvertFrom-Json
+$Script:Rules.rules = @($Script:Rules.rules) + @($Script:Rules.additionalRules | Where-Object { $_ })   # rules that Broadcom's list lacks
 if (-not $PSBoundParameters.ContainsKey('CustomRulesPath')) {
     $CustomRulesPath = Join-Path (Split-Path (Resolve-Path -LiteralPath $RulesPath).ProviderPath) 'custom-firewall-rules.json'
     if (-not (Test-Path -LiteralPath $CustomRulesPath)) { $CustomRulesPath = '' }
@@ -653,22 +724,31 @@ try {
     $Script:AutomationLater = (Get-Choice 'mgmt_domain_vcf_automation_later_chosen') -eq 'Selected'
     $Script:Stretched = @{ mgmt = (Get-Name 'mgmt_stretched_cluster_result') -eq 'Included'; wld = $Script:HasWorkload -and (Get-Choice 'wld_stretched_cluster_result') -eq 'Included' }
     $Script:Products = Get-ProductChoices $productKeys
+    $Script:Segments = @(Get-Segments); $Script:SegmentOf = @{}
+    $sftpPort = Get-Input 'input_sftp_server_port'
 
     # One entry per rule, domain, protocol and port
     $entries = New-Object System.Collections.Generic.List[object]
-    $internal = 0
+    $internal = 0; $sameSegment = @{}; $hasWitness = $false
     foreach ($rule in $Script:Rules.rules) {
         if ($rule.scope -ne 'network') { $internal++; continue }
         foreach ($domain in (Get-RuleDomains $rule)) {
             $condition = Get-RuleCondition $rule $domain
             if (-not $condition) { continue }
-            $source = Resolve-Endpoint $rule.source $domain $rule.sourceAddressKeys
-            $destination = Resolve-Endpoint $rule.destination $domain $rule.destinationAddressKeys
-            $remarks = Join-Unique (@($rule.note) + @($source, $destination | Where-Object { $_.Verify } | ForEach-Object { $_.Note }))
-            $ports = if (@($rule.ports).Count) { $rule.ports } elseif ($rule.protocols -contains 'ESP') { 'n/a' } else { 'see Remarks' }
-            foreach ($protocol in $rule.protocols) {
-                foreach ($port in $ports) {
-                    $entries.Add([pscustomobject]@{ Domain = $domain; Source = $source; Destination = $destination; Protocol = $protocol; Port = "$port"; Open = $condition.Open; Deployment = $condition.Deployment; Remarks = $remarks; Purpose = $rule.purpose; Product = $rule.product; RuleId = $rule.id })
+            foreach ($r in @($rule; Get-WitnessRule $rule $domain)) {
+                $source = Resolve-Endpoint $r.source $domain $r.sourceAddressKeys
+                $destination = Resolve-Endpoint $r.destination $domain $r.destinationAddressKeys
+                $same = Test-SameSegment $source $destination
+                if ('vSAN Witness IP address' -in $r.source, $r.destination) { $hasWitness = $true }
+                $remarks = Join-Unique (@($r.note) + @($source, $destination | Where-Object { $_.Verify } | ForEach-Object { $_.Note }))
+                $ports = if (@($r.ports).Count) { $r.ports } elseif ($r.protocols -contains 'ESP') { 'n/a' } else { 'see Remarks' }
+                # The SFTP server of the workbook can use another port
+                if ($sftpPort -and $destination.Id -eq 'input_sftp_server|Shared' -and "$ports" -eq '22') { $ports = $sftpPort }
+                foreach ($protocol in $r.protocols) {
+                    foreach ($port in $ports) {
+                        if ($same) { $sameSegment[($domain, $source.Id, $destination.Id, $protocol, $port -join '|')] = $true; continue }
+                        $entries.Add([pscustomobject]@{ Domain = $domain; Source = $source; Destination = $destination; Protocol = $protocol; Port = "$port"; Open = $condition.Open; Deployment = $condition.Deployment; Remarks = $remarks; Purpose = $r.purpose; Product = $r.product; RuleId = $r.id })
+                    }
                 }
             }
         }
@@ -728,6 +808,7 @@ try {
             if ($filled.Count) { $warnings.Add("$key is Excluded, but the workbook has an address for it ($(Get-KeyCell $filled[0])). Use -IncludeProduct $key if it is deployed."); break }
         }
     }
+    if ($hasWitness) { $warnings.Add("The vSAN witness is an ESX host outside the cluster, usually on a third site. It needs the vSAN rules and the ESX management rules: filter Source and Destination on 'vSAN Witness', and do not forget the firewall of that site.") }
     if ($moreClusters) { $warnings.Add("The workbook adds a cluster ('Deploy Cluster'). Its hosts and networks are not in this overview.") }
     if ($moreRacks) { $warnings.Add('The workload domain has several racks. Only the networks of the first rack are in this overview.') }
     if ($dualStack) { $warnings.Add('Dual stack is selected. This overview has only the IPv4 addresses.') }
@@ -741,7 +822,7 @@ $statusStyle = @{ Required = 5; Check = 7; Decide = 6 }
 $addressCell = { param($text) if ($text -match 'MISSING:|TO FILL IN:') { @{ Text = $text; Style = 7 } } else { $text } }
 
 $ruleRows = New-Object System.Collections.Generic.List[object]
-$ruleRows.Add(@('No.', 'Status', 'Domain', 'Source', 'Source address', 'Destination', 'Destination address', 'Protocol', 'Port', 'Period', 'Condition', 'Purpose', 'Remarks', 'Addresses', 'Product', 'Rule IDs'))
+$ruleRows.Add(@('No.', 'Status', 'Domain', 'Source', 'Source address', 'Destination', 'Destination address', 'Protocol', 'Port', 'Period', 'Condition', 'Purpose', 'Remarks', 'Addresses', 'Product', 'Change Request'))
 $n = 0
 foreach ($r in $rows) {
     $n++
@@ -784,6 +865,7 @@ $summary.Add(@(@{ Text = 'Required'; Style = 5 }, $count.Required, 'Applies acco
 $summary.Add(@(@{ Text = 'Check'; Style = 7 }, $count.Check, 'Applies, but the port or an endpoint is uncertain. See Remarks.'))
 $summary.Add(@(@{ Text = 'Decide'; Style = 6 }, $count.Decide, 'Applies only if the condition is true. The workbook cannot tell; see the Conditions sheet.'))
 $summary.Add(@(@{ Text = 'Address to fill in'; Style = 7 }, $incomplete, 'Rules, of any status, with an address that is not complete. See the Endpoints sheet.'))
+$summary.Add(@('Left out: same subnet', [int]$sameSegment.Count, 'Combinations of source, destination, protocol and port that stay within one subnet, so no firewall sees them.'))
 $summary.Add(@())
 $summary.Add((& $h 'Warnings'))
 if ($warnings.Count) { foreach ($w in $warnings) { $summary.Add(@($w)) } } else { $summary.Add(@('None')) }
@@ -799,7 +881,8 @@ $summary.Add(@())
 $summary.Add((& $h 'How to read this overview'))
 foreach ($text in @(
         "Rules inside one appliance or cluster ($internal in the port list) are left out."
-        'Traffic between two hosts in the same subnet does not cross a firewall, but is listed.'
+        'A rule is left out when all its addresses are in one subnet of the workbook. It is listed when an address is missing, is a host name, or is in another subnet, such as that of the second availability zone.'
+        'The column Change Request has the ids of the rules in the port list. Rules with an id that starts with "added-" are not in the list of Broadcom.'
         'A rule between two components with an address per domain is listed within each domain, not between the management and the workload domain.'
         'For ESX, vMotion and vSAN the host addresses or the pool are listed. The subnet is used when those are not filled in.'
         'Additional racks, additional clusters and disaster recovery sites in the workbook are not covered.'
@@ -818,7 +901,7 @@ Write-Xlsx $file @(
 )
 
 foreach ($w in $warnings) { Write-Host "  [WARN] $w" -ForegroundColor Yellow }
-Write-Host "  $($rows.Count) rules: $($count.Required) required, $($count.Check) to check, $($count.Decide) to decide; $incomplete with an address to fill in."
+Write-Host "  $($rows.Count) rules: $($count.Required) required, $($count.Check) to check, $($count.Decide) to decide; $incomplete with an address to fill in. $($sameSegment.Count) flows within one subnet are left out."
 Write-Host "  $file"
-[pscustomobject]@{ File = $file; Rules = $rows; Endpoints = $endpoints; Products = $Script:Products; Warnings = @($warnings) }
+[pscustomobject]@{ File = $file; Rules = $rows; SameSubnet = $sameSegment.Count; Endpoints = $endpoints; Products = $Script:Products; Warnings = @($warnings) }
 #endregion

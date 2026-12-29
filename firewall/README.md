@@ -16,7 +16,16 @@ Copy `custom-firewall-rules.example.json` to `custom-firewall-rules.json` and ch
 | `rules` | Your own rules: `source`, `destination`, `ports` and `protocols`, and optionally `purpose`, `condition` and `note`. Without a `condition` the rule always applies |
 | `corrections` | Changes to a rule from the port list, by `id`: the new value of a field, or `"exclude": true` to leave the rule out. `reason` is for yourself |
 
-The ids are in the column Rule IDs of the overview. The update names the corrections of rules that Broadcom changed or removed.
+The ids are in the column Change Request of the overview. The update names the corrections of rules that Broadcom changed or removed.
+
+## Rules that Broadcom's list lacks
+
+`additionalRules` holds rules that this project added, with the same fields as `rules` and a `reference` to the source. Their `id` starts with `added-`. An update keeps them.
+
+- SFTP backup of SDDC Manager, NSX Manager, the VCF management services (the fleet components) and VCF Automation. Broadcom has only the rule for vCenter. The address and the port come from the SFTP settings in the workbook.
+- vSAN traffic from the hosts to the witness. Broadcom has only the other direction, plus ICMP. These rules have the status Check.
+
+The ESX management rules for the vSAN witness are not in the file. The script derives them from Broadcom's rules for ESX hosts, for the endpoints in `$WitnessPeers`.
 
 ## Review after an update
 
