@@ -155,6 +155,14 @@ Describe 'Stretch spec' {
         $spec.networkSpec.nsxClusterSpec.ipAddressPoolsSpec[0].subnets[0].cidr | Should -Be '203.0.113.128/26'
         $spec.networkSpec.nsxClusterSpec.uplinkProfiles[0].transportVlan | Should -Be 206
     }
+    It 'sets isEdgeClusterConfiguredForMultiAZ to <Expected> for <Choice>' -ForEach @(
+        @{ Choice = 'Exclude'; Expected = $false }
+        @{ Choice = 'Centralized Connectivity'; Expected = $true }
+        @{ Choice = 'Distributed Connectivity'; Expected = $false }
+    ) {
+        $result = Invoke-SpecScript -Changes @{ 'Configure Management Domain' = @{ B13 = $Choice } } -Parameters @{ Task = 'Stretch' }
+        (Read-Json $result.StretchSpec).clusterUpdateSpec.clusterStretchSpec.isEdgeClusterConfiguredForMultiAZ | Should -Be $Expected
+    }
 }
 
 Describe 'Cell names and labels' {

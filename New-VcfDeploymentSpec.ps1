@@ -1222,7 +1222,10 @@ function Build-StretchSpec {
         if ($wbCid) { $cid = $wbCid; Add-Result 'Stretch spec' 'Cluster ID' 'INFO' 'taken from the workbook, not checked against SDDC Manager' }
         else { $cid = New-Missing -What 'SDDC Manager ID of the management cluster' -Where 'GET /v1/clusters on SDDC Manager; run without -Offline' }
     }
-    $edge = (Get-WbOption 'mgmt_vns_chosen' $CM 'NSX Network Connectivity for MGMT Workload Domain').Value -match '^Include'
+    # The workbook creates an NSX Edge cluster only with Centralized Connectivity; Distributed Connectivity has none.
+    $vnsCell = Get-WbOption 'mgmt_vns_chosen' $CM 'NSX Network Connectivity for MGMT Workload Domain'
+    $edge = $vnsCell.Value -match '^\s*Centralized'
+    Add-Result 'Stretch spec' 'NSX Edge cluster' 'INFO' ("{0} = '{1}' -> isEdgeClusterConfiguredForMultiAZ {2}" -f $vnsCell.Where, $vnsCell.Value, "$edge".ToLower())
     $ci = Get-CidrInfo $cidr
     $spec = [ordered]@{
         hostSpecs                           = $hostSpecs
