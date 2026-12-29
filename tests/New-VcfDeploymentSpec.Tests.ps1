@@ -112,6 +112,30 @@ Describe 'Missing and wrong values' {
     }
 }
 
+Describe 'vSAN Data-in-Transit rekey interval' {
+    It 'writes <Minutes> minutes for mode <Mode>, default <Default>, custom <Custom>' -TestCases @(
+        @{ Mode = 'Default'; Default = '6 Hours'; Custom = ''; Minutes = 360 }
+        @{ Mode = 'Default'; Default = '12 hours'; Custom = ''; Minutes = 720 }
+        @{ Mode = 'Default'; Default = '1 Day'; Custom = ''; Minutes = 1440 }
+        @{ Mode = 'Default'; Default = '3 Days'; Custom = ''; Minutes = 4320 }
+        @{ Mode = 'Default'; Default = '7 Days'; Custom = ''; Minutes = 10080 }
+        @{ Mode = 'Custom'; Default = '12 hours'; Custom = '45'; Minutes = 45 }
+    ) {
+        param($Mode, $Default, $Custom, $Minutes)
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L60 = 'Selected'; L208 = $Mode; L209 = $Default; L210 = $Custom } } -Parameters @{ Task = 'Installer' }
+        $result.Failed | Should -Be 0
+        (Read-Json $result.InstallerSpec).datastoreSpec.vsanSpec.encryptionConfig.dataInTransitConfig.rekeyInterval | Should -Be $Minutes
+    }
+    It 'fails on a custom interval of <_> minutes' -ForEach '29', '10081', '2 hours' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L60 = 'Selected'; L208 = 'Custom'; L210 = $_ } } -Parameters @{ Task = 'Installer' }
+        $result.Failed | Should -Be 1
+    }
+    It 'names the cell of a missing custom interval' {
+        $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L60 = 'Selected'; L208 = 'Custom'; L210 = '' } } -Parameters @{ Task = 'Installer' }
+        (Read-Json $result.InstallerSpec).datastoreSpec.vsanSpec.encryptionConfig.dataInTransitConfig.rekeyInterval | Should -BeLike "MISSING: *L210)"
+    }
+}
+
 Describe 'Commissioning' {
     BeforeAll { $result = Invoke-SpecScript -Parameters @{ Task = 'Commission'; Commit = $true } }
 
