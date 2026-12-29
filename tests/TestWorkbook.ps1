@@ -113,6 +113,9 @@ $TestRows = @{
 202|Root Password|Fictional-Vc-01!
 204|Storage
 207|Datastore Name|test-m01-vsan01
+208|Rekey mode|Default
+209|Rekey interval - Default|12 hours
+210|Rekey interval - Custom|
 215|Distributed Switch Profile
 218|Selected Profile|NSX Traffic Separation
 221|Primary Distributed Switch
@@ -323,6 +326,9 @@ L199|input_mgmt_sso_domain
 L201|input_administrator_vsphere_local_password
 L202|input_vcenter_root_password
 L207|input_mgmt_cl01_vsan_datastore
+L208|mgmt_cl01_vsan_dit_rekey_type_chosen
+L209|input_mgmt_vsan_dit_rekey_default_interval
+L210|input_mgmt_vsan_dit_rekey_custom_interval
 L218|mgmt_cl01_vds_profile_chosen
 L223|input_mgmt_cl01_vds01_name
 L224|input_mgmt_cl01_vds01_mtu

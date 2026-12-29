@@ -910,8 +910,16 @@ function Build-InstallerSpec {
     elseif ($storage -match 'ESA' -or -not $storage) { $vsan.esaConfig = [ordered]@{ enabled = $true } }
     else { Add-Result 'Workbook' 'Storage option' 'FAIL' "'$storage' is not supported in v1 (vSAN ESA/OSA only)" }
     if (Test-Selected (Get-WbValue $D 'Storage Options' 'Activate vSAN Data-in-Transit' -Name 'mgmt_cl01_vsan_data_in_transit_chosen')) {
-        $rk = Get-WbValue $D 'Storage' 'Rekey interval - Default' -Name 'input_mgmt_vsan_dit_rekey_default_interval'
-        $min = if ($rk -match '12') { 720 } elseif ($rk -match 'day') { 1440 } else { ConvertTo-IntOrText (Get-WbValue $D 'Storage' 'Rekey interval - Custom' -Name 'input_mgmt_vsan_dit_rekey_custom_interval') }
+        # The API takes minutes; vSAN accepts 30 to 10080. Rekey mode decides which of the two interval cells counts.
+        if ((Get-WbValue $D 'Storage' 'Rekey mode' -Name 'mgmt_cl01_vsan_dit_rekey_type_chosen') -match 'Custom') {
+            $rk = Get-WbRequired $D 'Storage' 'Rekey interval - Custom' -Name 'input_mgmt_vsan_dit_rekey_custom_interval' -What 'vSAN rekey interval - Custom (minutes)'
+            $min = ConvertTo-IntOrText $rk
+        }
+        else {
+            $rk = Get-WbRequired $D 'Storage' 'Rekey interval - Default' -Name 'input_mgmt_vsan_dit_rekey_default_interval' -What 'vSAN rekey interval - Default'
+            $min = if ($rk -match '^\s*(\d{1,4})\s*(hour|day)s?\s*$') { [int]$Matches[1] * $(if ($Matches[2] -eq 'day') { 1440 } else { 60 }) } else { $rk }
+        }
+        if (-not (Test-Missing $min) -and ($min -isnot [int] -or $min -lt 30 -or $min -gt 10080)) { Add-Result 'Workbook' 'vSAN rekey interval' 'FAIL' "'$rk' is not an interval from 30 to 10080 minutes (7 days)" }
         $vsan.encryptionConfig = [ordered]@{ dataInTransitConfig = [ordered]@{ enable = $true; rekeyInterval = $min } }
     }
     $spec.datastoreSpec = [ordered]@{ vsanSpec = $vsan }
