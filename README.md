@@ -13,7 +13,7 @@
 
 ## Requirements
 
-- Windows PowerShell 5.1 or PowerShell 7. Tested on PowerShell 7 on Linux; not yet on 5.1 or against a real environment.
+- Windows PowerShell 5.1 or PowerShell 7. Tested on Windows PowerShell 5.1 and on PowerShell 7 on Linux; not yet against a real environment.
 - A filled-in VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook from Broadcom. Save it in Excel first: the script reads the saved cell values.
 
 ## Quick start

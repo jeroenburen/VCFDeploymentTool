@@ -164,9 +164,10 @@
     Before bring-up: reads the ESX thumbprints, checks DNS and validates the installer spec.
 
 .NOTES
-    Version 1.4 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.4.1 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
     Change history:
+      1.4.1  JSON files indented with 4 spaces per level, the same on Windows PowerShell 5.1 and PowerShell 7.
       1.4    Hidden sheets are not read. Cells that are found neither by name nor by label are reported, also optional ones.
       1.3    The workbook is read by cell name, and by section and label for cells without a name, instead of by
              fixed rows and columns. Cell names that are not in the workbook are reported.
@@ -223,7 +224,7 @@ param(
     [int]$TimeoutSeconds = 10
 )
 
-$ScriptVersion = '1.4'
+$ScriptVersion = '1.4.1'
 $Script:Cmdlet = $PSCmdlet
 
 function Show-VcfMenu {
@@ -639,14 +640,30 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
     Remove-TypeData System.Array -ErrorAction SilentlyContinue
 }
 
+function Format-Json([string]$Json) {
+    # Indents compressed JSON with 4 spaces per level. ConvertTo-Json does this differently per version: Windows
+    # PowerShell 5.1 aligns nested values with the length of the property name, PowerShell 7 uses 2 spaces.
+    $text = New-Object System.Text.StringBuilder
+    $level = 0
+    # Tokens: a string, an empty object or array, a bracket, comma or colon, or a number / true / false / null
+    foreach ($m in [regex]::Matches($Json, '"(?:[^"\\]|\\.)*"|\{\}|\[\]|[{}\[\],:]|[^\s"{}\[\],:]+')) {
+        $token = $m.Value
+        if ($token -eq '}' -or $token -eq ']') { $level--; [void]$text.AppendLine().Append(' ' * 4 * $level) }
+        [void]$text.Append($token)
+        if ($token -eq '{' -or $token -eq '[') { $level++; [void]$text.AppendLine().Append(' ' * 4 * $level) }
+        elseif ($token -eq ',') { [void]$text.AppendLine().Append(' ' * 4 * $level) }
+        elseif ($token -eq ':') { [void]$text.Append(' ') }
+    }
+    return $text.ToString()
+}
 function ConvertTo-SpecJson($Object) {
     # Windows PowerShell 5.1 escapes ' < > & as \u0027 \u003c \u003e \u0026. That is valid JSON, but hard to read;
     # write the plain characters instead (an escaped backslash before them is left alone).
-    $json = ConvertTo-Json -InputObject $Object -Depth 30
+    $json = ConvertTo-Json -InputObject $Object -Depth 30 -Compress
     foreach ($pair in @(@('0027', "'"), @('003c', '<'), @('003e', '>'), @('0026', '&'))) {
         $json = [regex]::Replace($json, '(?<!\\)((?:\\\\)*)\\u' + $pair[0], { param($m) $m.Groups[1].Value + $pair[1] }.GetNewClosure(), 'IgnoreCase')
     }
-    return $json
+    return Format-Json $json
 }
 function Invoke-Api {
     param([string]$Uri, [string]$Method = 'GET', $Body, [hashtable]$Headers = @{})
