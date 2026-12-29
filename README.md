@@ -111,6 +111,10 @@ Each rule has a status:
 | Check | Applies, but the port or an endpoint is uncertain. The reason is in Remarks |
 | Decide | Applies only if the condition is true, for example "DHCPv4 is used" |
 
+Rules that stay within one subnet do not cross a firewall and are left out; the Summary sheet has the number. A rule is left out only when all its addresses are in one subnet of the workbook. If you filter traffic inside a subnet, for example with vDefend, you need more rules than this overview has.
+
+The vSAN witness is also an ESX host. For a stretched cluster the overview has its vSAN rules and its ESX management rules: vCenter, DNS, NTP, management workstations, software depot, syslog, Active Directory and SNMP. Do not forget the firewall of the witness site.
+
 An address that belongs in the workbook but is empty is written as `MISSING`. An address that is not a workbook value, such as a management workstation, is written as `TO FILL IN`.
 
 The scripts do not read hidden sheets. The visible sheets do not say whether these products are deployed, so the Summary sheet shows them as `Unknown` and their rules are left out:

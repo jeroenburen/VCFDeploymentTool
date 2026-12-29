@@ -119,7 +119,7 @@ function ConvertTo-RulesJson($Rules) {
     $parts = foreach ($p in $Rules.PSObject.Properties) {
         $value = switch ($p.Name) {
             'endpoints' { "{`n" + (@($p.Value.PSObject.Properties | ForEach-Object { "    $(ConvertTo-JsonString $_.Name): $(ConvertTo-JsonText $_.Value)" }) -join ",`n") + "`n  }" }
-            'rules' { "[`n" + (@($p.Value | ForEach-Object { "    $(ConvertTo-JsonText $_)" }) -join ",`n") + "`n  ]" }
+            { $_ -in 'rules', 'additionalRules' } { "[`n" + (@($p.Value | ForEach-Object { "    $(ConvertTo-JsonText $_)" }) -join ",`n") + "`n  ]" }
             default { ConvertTo-JsonText $p.Value 1 }
         }
         "  $(ConvertTo-JsonString $p.Name): $value"

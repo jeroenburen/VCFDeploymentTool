@@ -20,10 +20,11 @@ BeforeAll {
         input_xreg_vrops_virtual_ip = '192.0.2.30'; input_xreg_vrops_nodea_ip = '192.0.2.31'; input_xreg_vrops_nodeb_ip = '192.0.2.32'; input_xreg_vrops_nodec_ip = '192.0.2.33'; input_xreg_vrops_collector_ip = '192.0.2.34'
         input_flt_lc_ip = ''; input_flt_lc_fqdn = 'license01.example.com'; input_xreg_vra_virtual_ip = '192.0.2.35'; input_flt_auto_node_pool_start_ip = '192.0.2.85'; input_flt_auto_node_pool_end_ip = '192.0.2.89'
         input_flt_vcfms_node_pool_start_ip = '192.0.2.70'; input_flt_vcfms_node_pool_end_ip = '192.0.2.84'; input_mgmt_witness_ip = ''; input_mgmt_witness_fqdn = ''
-        input_mgmt_az1_host1_mgmt_ip = '192.0.2.101'; input_mgmt_az1_host2_mgmt_ip = '192.0.2.102'; input_mgmt_az1_host3_mgmt_ip = ''; input_mgmt_az1_host4_mgmt_ip = ''; input_mgmt_az1_mgmt_gateway_cidr = '192.0.2.1/24'
+        input_mgmt_az1_host1_mgmt_ip = '192.0.2.101'; input_mgmt_az1_host2_mgmt_ip = '192.0.2.102'; input_mgmt_az1_host3_mgmt_ip = ''; input_mgmt_az1_host4_mgmt_ip = ''; input_mgmt_az1_mgmt_gateway_cidr = '192.0.2.97/27'
         input_mgmt_az1_vmotion_pool_start_ip = '198.51.100.10'; input_mgmt_az1_vmotion_pool_end_ip = '198.51.100.17'; input_mgmt_az1_vmotion_gateway_cidr = '198.51.100.1/26'
         input_mgmt_az1_vsan_pool_start_ip = ''; input_mgmt_az1_vsan_pool_end_ip = ''; input_mgmt_az1_vsan_gateway_cidr = '198.51.100.65/26'
-        input_wld_vc_ip = '203.0.113.11'; input_wld_az1_host1_mgmt_ip = ''; input_wld_az1_mgmt_gateway_cidr = '203.0.113.1/26'
+        input_sftp_server = '192.0.2.200'; input_sftp_server_port = ''
+        input_wld_vc_ip = '203.0.113.71'; input_wld_az1_host1_mgmt_ip = ''; input_wld_az1_mgmt_gateway_cidr = '203.0.113.1/26'
     }
 
     function Invoke-Overview {
@@ -120,8 +121,9 @@ Describe 'A single management domain' {
         $rule.Addresses | Should -Be 'Complete'
     }
     It 'writes a pool as a range and uses the subnet when the pool is empty' {
-        (Find-Rule $result 'ESX vMotion' 'ESX vMotion' '8000').SourceAddress | Should -Be '198.51.100.10-198.51.100.17'
-        (Find-Rule $result 'ESX vSAN' 'ESX vSAN' '2233').SourceAddress | Should -Be '198.51.100.64/26'
+        $pools = Invoke-Overview -Names @{ mgmt_stretched_cluster_result = 'Included' }
+        (Find-Rule $pools 'ESX vMotion' 'ESX vMotion' '8000').SourceAddress | Should -BeLike '198.51.100.10-198.51.100.17*'
+        ((Find-Rule $pools 'ESX vSAN' 'ESX vSAN' '2233').SourceAddress -split "`n")[0] | Should -Be '198.51.100.64/26'
     }
     It 'uses the FQDN when there is no IP address' {
         ($result.Endpoints | Where-Object Name -EQ 'License Server').Address | Should -Be 'license01.example.com'
@@ -159,6 +161,81 @@ Describe 'A single management domain' {
     }
 }
 
+Describe 'Rules within one subnet' {
+    It 'leaves out a rule with all addresses in one subnet, and says how many' {
+        $result = Invoke-Overview
+        Find-Rule $result 'ESX' 'ESX' '902' | Should -BeNullOrEmpty
+        Find-Rule $result 'ESX vMotion' 'ESX vMotion' '8000' | Should -BeNullOrEmpty
+        $result.SameSubnet | Should -BeGreaterThan 0
+        ([xml](Read-Entry $result.File 'xl/worksheets/sheet1.xml')).DocumentElement.InnerText | Should -BeLike "*same subnet$($result.SameSubnet)Combinations*"
+    }
+    It 'leaves out rules between components in one subnet' {
+        $result = Invoke-Overview -Names @{ input_mgmt_az1_mgmt_vm_gateway_cidr = '192.0.2.1/27' }
+        Find-Rule $result 'SDDC Manager' 'vCenter Server' '443' | Should -BeNullOrEmpty
+        Find-Rule $result 'ESX' 'vCenter Server' '443' | Should -Not -BeNullOrEmpty
+        Find-Rule (Invoke-Overview) 'SDDC Manager' 'vCenter Server' '443' | Should -Not -BeNullOrEmpty -Because 'the subnet is not known'
+    }
+    It 'keeps a rule when <Why>' -TestCases @(
+        @{ Why = 'a host is in another subnet'; Names = @{ input_mgmt_az1_host3_mgmt_ip = '192.0.2.130' } }
+        @{ Why = 'an address is a host name'; Names = @{ input_mgmt_az1_host3_mgmt_ip = 'esx03.example.com' } }
+        @{ Why = 'the subnet is not filled in'; Names = @{ input_mgmt_az1_mgmt_gateway_cidr = '' } }
+        @{ Why = 'the cluster is stretched'; Names = @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_az2_host1_mgmt_ip = '203.0.113.101'; input_mgmt_az2_mgmt_cidr = '203.0.113.96/27' } }
+        @{ Why = 'the address of the second zone is missing'; Names = @{ mgmt_stretched_cluster_result = 'Included' } }
+    ) {
+        param($Why, $Names)
+        Find-Rule (Invoke-Overview -Names $Names) 'ESX' 'ESX' '902' | Should -Not -BeNullOrEmpty
+    }
+}
+
+Describe 'SFTP backup' {
+    It 'has a rule for every component that makes a backup' {
+        $result = Invoke-Overview -Names @{ wld_domain_result = 'Included'; input_wld_nsxt_vip_ip = '203.0.113.80' }
+        foreach ($source in 'SDDC Manager', 'NSX Manager', 'VCF Management Services Platform', 'VCF Automation') {
+            $rules = @(Find-Rule $result $source 'SFTP backup server' '22')
+            $rules.Count | Should -Be $(if ($source -eq 'NSX Manager') { 2 } else { 1 }) -Because $source
+            $rules.Status | Select-Object -Unique | Should -Be 'Required'
+            $rules.DestinationAddress | Select-Object -Unique | Should -Be '192.0.2.200'
+        }
+        $vcenter = Find-Rule $result 'vCenter Server' 'SFTP backup server' '22' 'Mgmt'
+        $vcenter.DestinationAddress | Should -Be '192.0.2.200'
+        $vcenter.Status | Should -Be 'Decide'
+    }
+    It 'uses the port of the workbook and asks for a missing server' {
+        $result = Invoke-Overview -Names @{ input_sftp_server = ''; input_sftp_server_port = '2222' }
+        (Find-Rule $result 'SDDC Manager' 'SFTP backup server' '2222').DestinationAddress | Should -Be 'MISSING: sftp server'
+        Find-Rule $result '*' 'SFTP backup server' '22' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'The vSAN witness' {
+    BeforeAll { $result = Invoke-Overview -Names @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_witness_ip = '203.0.113.200'; input_mgmt_witness_dns1_ip = '203.0.113.4' } }
+    It 'has the vSAN rules in both directions' {
+        (Find-Rule $result 'vSAN Witness' 'ESX vSAN' '12321').Status | Should -Be 'Required'
+        $rule = Find-Rule $result 'ESX vSAN' 'vSAN Witness' '12321'
+        $rule.Status | Should -Be 'Check'
+        $rule.DestinationAddress | Should -Be '203.0.113.200'
+        Find-Rule $result 'ESX vSAN' 'vSAN Witness' '2233' | Should -Not -BeNullOrEmpty
+    }
+    It 'has the ESX management rules' {
+        (Find-Rule $result 'vCenter Server' 'vSAN Witness' '443').Status | Should -Be 'Required'
+        (Find-Rule $result 'vSAN Witness' 'vCenter Server' '902').SourceAddress | Should -Be '203.0.113.200'
+        (Find-Rule $result 'vSAN Witness' 'NTP Server*' '123').DestinationAddress | Should -Be 'ntp1.example.com'
+        (Find-Rule $result 'Management Workstations' 'vSAN Witness' '22').Condition | Should -Be 'SSH access is enabled'
+        (Find-Rule $result 'vSAN Witness' 'DNS*' '53').DestinationAddress | Should -Be '203.0.113.4'
+        (Find-Rule $result 'ESX' 'DNS*' '53').DestinationAddress | Should -Be '192.0.2.4'
+    }
+    It 'does not get the rules for hosts of the cluster' {
+        Find-Rule $result 'SDDC Manager' 'vSAN Witness' '*' | Should -BeNullOrEmpty
+        Find-Rule $result 'ESX' 'vSAN Witness' '902' | Should -BeNullOrEmpty
+    }
+    It 'is named in the warnings, only when there is one' {
+        @($result.Warnings -like 'The vSAN witness is an ESX host*').Count | Should -Be 1
+        $other = Invoke-Overview
+        @($other.Warnings -like 'The vSAN witness*').Count | Should -Be 0
+        $other.Rules.Source + $other.Rules.Destination | Should -Not -Contain 'vSAN Witness'
+    }
+}
+
 Describe 'Workbook choices' {
     It 'reports a missing address with the cell to fill in' {
         $result = Invoke-Overview -Names @{ input_mgmt_vc_ip = '' }
@@ -180,7 +257,7 @@ Describe 'Workbook choices' {
         $result = Invoke-Overview -Names @{ wld_domain_result = 'Included'; wld_principal_storage_chosen = 'NFSv3' }
         (Find-Rule $result 'ESX' 'vCenter Server' '443' 'Mgmt').DestinationAddress | Should -Be '192.0.2.11'
         $wld = Find-Rule $result 'ESX' 'vCenter Server' '443' 'Wld'
-        $wld.DestinationAddress | Should -Be '203.0.113.11'
+        $wld.DestinationAddress | Should -Be '203.0.113.71'
         $wld.SourceAddress | Should -Be '203.0.113.0/26'
         Find-Rule $result 'ESX vSAN' 'ESX vSAN' '2233' 'Wld' | Should -BeNullOrEmpty
     }
@@ -266,6 +343,7 @@ Describe 'The Excel file' {
         $rules = [xml](Read-Entry $result.File 'xl/worksheets/sheet2.xml')
         @($rules.worksheet.sheetData.row).Count | Should -Be ($result.Rules.Count + 1)
         $rules.DocumentElement.InnerText | Should -BeLike '*192.0.2.11 <&>*'
+        $rules.DocumentElement.InnerText | Should -BeLike '*ProductChange Request*'
         foreach ($n in 1, 3, 4) { { [xml](Read-Entry $result.File "xl/worksheets/sheet$n.xml") } | Should -Not -Throw }
     }
 }
