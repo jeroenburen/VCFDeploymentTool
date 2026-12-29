@@ -5,53 +5,41 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'TestWorkbook.ps1')
     $ScriptFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'New-VcfFirewallOverview.ps1'
 
-    # Keys on the ACL sheet, in the order of the real workbook but not on its rows; the script looks them up by name.
-    $AclValues = [ordered]@{
-        products_sddc_manager = 'Included'; products_vcf_ms = 'Included'; products_vcenter = 'Included'; products_esxi = 'Included'; products_nsx_manager = 'Included'
-        products_vsan = 'Included'; products_mgmt_nsx_edge = 'Excluded'; products_wld_nsx_edge = 'Excluded'; products_avi_load_balancer = 'Excluded'
-        products_vcf_operations = 'Included'; products_vcf_automation = 'Excluded'; products_vcf_ops_logs = 'Excluded'; products_vcf_ops_networks = 'Excluded'
-        products_vcf_vidb = 'Excluded'; products_vks = 'Included'; products_hcx = 'Excluded'; products_vdefend = 'Excluded'; products_live_recovery = 'Excluded'
-        products_dsm = 'Excluded'; products_private_ai = 'Excluded'
-        condition_mgmt_vsan_witness = 'false'; condition_mgmt_nsx_federation = 'false'; condition_active_directory = 'false'
-        ip_sddc_mgr = '192.0.2.10'; ip_mgmt_vc = '192.0.2.11'
-        ip_mgmt_nsxt_vip = '192.0.2.20'; ip_mgmt_nsxt_mgra = '192.0.2.21'; ip_mgmt_nsxt_mgrb = '192.0.2.22'; ip_mgmt_nsxt_mgrc = '192.0.2.23'
-        ip_mgmt_nsx_en1 = ''; ip_mgmt_nsx_en2 = ''; ip_dns1 = '192.0.2.4'; ip_dns2 = ''; ip_ntp1 = 'ntp1.example.com'; ip_ntp2 = ''
-        ip_ops_vip = '192.0.2.30'; ip_ops_nodea = '192.0.2.31'; ip_ops_nodeb = '192.0.2.32'; ip_ops_nodec = '192.0.2.33'; ip_ops_proxy = '192.0.2.34'
-        ip_lc = ''; fqdn_lc = 'license01.example.com'; ip_vcfa_vip = '192.0.2.35'; ip_vcfa_sr = ''; ip_vcfa_pool_start = '192.0.2.85'; ip_vcfa_pool_end = '192.0.2.89'
-        ip_vcfms_pool_start = '192.0.2.70'; ip_vcfms_pool_end = '192.0.2.84'; ip_vidb_vip = ''; ip_mgmt_witness = ''
-        fqdn_mgmt_supvr_api = 'supervisor01.example.com'
-        ip_mgmt_esxi_hosts = '192.0.2.101,192.0.2.102'; subnet_mgmt_esxi_mgmt = '192.0.2.0/24'
-        ip_mgmt_vmotion_pool_start = '198.51.100.10'; ip_mgmt_vmotion_pool_end = '198.51.100.17'; subnet_mgmt_vmotion = '198.51.100.0/26'
-        ip_mgmt_vsan_pool_start = ''; ip_mgmt_vsan_pool_end = ''; subnet_mgmt_vsan = '198.51.100.64/26'
-        ip_wld_vc = '203.0.113.11'; ip_wld_esxi_hosts = ''; subnet_wld_esxi_mgmt = '203.0.113.0/26'
-    }
+    # Cells of the workbook by name. The script does not look at the rows.
     $NameValues = @{
         mgmt_domain_deployment_type_chosen = 'VMware Cloud Foundation'; vcf_granular_option_chosen = 'Deploy a new VCF fleet'; input_mgmt_sddc_domain = 'test-m01'
         mgmt_domain_vcf_automation_later_chosen = 'Unselected'; mgmt_domain_ops_automation_later_chosen = 'Unselected'; mgmt_domain_vcf_operations_ha_mode_chosen = 'High Availability (Three-Node)'
-        mgmt_stretched_cluster_result = 'Excluded'; wld_domain_result = 'Excluded'; wld_principal_storage_chosen = 'vSAN-ESA'
-        mgmt_supervisor_result = 'Excluded'; wld_iaas_result = 'Excluded'; mgmt_hcx_result = 'Excluded'; flt_vidb_identity_provider_chosen = 'AD/LDAP'; flt_vidb_result = 'Excluded'
-        input_mgmt_vc_ip = ''; flt_vidb_vip_ip = 'Value Missing'; input_flt_fc_ip = '192.0.2.40'; input_vcf_installer_ip = '192.0.2.9'
+        mgmt_stretched_cluster_result = 'Excluded'; wld_stretched_cluster_result = 'Excluded'; wld_domain_result = 'Excluded'; mgmt_principal_storage_chosen = 'vSAN-ESA'; wld_principal_storage_chosen = 'vSAN-ESA'
+        cluster_result = 'Excluded'; mgmt_dual_stack_networking_chosen = 'Unselected'; mgmt_vns_result = 'Excluded'; wld_bgp_result = 'Excluded'; mgmt_avi_loadbalancer_result = 'Excluded'; wld_avi_loadbalancer_result = 'Excluded'
+        mgmt_supervisor_result = 'Excluded'; wld_iaas_result = 'Excluded'; mgmt_hcx_result = 'Excluded'; wld_hcx_result = 'Excluded'
+        mgmt_nsxt_federation_result = 'Excluded'; wld_nsxt_federation_result = 'Excluded'; flt_logs_result = 'Excluded'; flt_net_result = 'Excluded'
+        flt_vidb_identity_provider_chosen = 'AD/LDAP'; flt_vidb_result = 'Excluded'; flt_vidb_vip_ip = 'Value Missing'; input_flt_vidb_vip_ip = ''; input_flt_vidb_vip_fqdn = ''
+        input_flt_fc_ip = '192.0.2.40'; input_vcf_installer_ip = '192.0.2.9'; input_sddc_mgr_ip = '192.0.2.10'; input_mgmt_vc_ip = '192.0.2.11'
+        input_mgmt_nsxt_vip_ip = '192.0.2.20'; input_mgmt_nsxt_mgra_ip = '192.0.2.21'; input_mgmt_nsxt_mgrb_ip = '192.0.2.22'; input_mgmt_nsxt_mgrc_ip = '192.0.2.23'
+        input_region_dns1_ip = '192.0.2.4'; input_region_dns2_ip = ''; input_region_ntp1_server = 'ntp1.example.com'; input_region_ntp2_server = ''
+        input_xreg_vrops_virtual_ip = '192.0.2.30'; input_xreg_vrops_nodea_ip = '192.0.2.31'; input_xreg_vrops_nodeb_ip = '192.0.2.32'; input_xreg_vrops_nodec_ip = '192.0.2.33'; input_xreg_vrops_collector_ip = '192.0.2.34'
+        input_flt_lc_ip = ''; input_flt_lc_fqdn = 'license01.example.com'; input_xreg_vra_virtual_ip = '192.0.2.35'; input_flt_auto_node_pool_start_ip = '192.0.2.85'; input_flt_auto_node_pool_end_ip = '192.0.2.89'
+        input_flt_vcfms_node_pool_start_ip = '192.0.2.70'; input_flt_vcfms_node_pool_end_ip = '192.0.2.84'; input_mgmt_witness_ip = ''; input_mgmt_witness_fqdn = ''
+        input_mgmt_az1_host1_mgmt_ip = '192.0.2.101'; input_mgmt_az1_host2_mgmt_ip = '192.0.2.102'; input_mgmt_az1_host3_mgmt_ip = ''; input_mgmt_az1_host4_mgmt_ip = ''; input_mgmt_az1_mgmt_gateway_cidr = '192.0.2.1/24'
+        input_mgmt_az1_vmotion_pool_start_ip = '198.51.100.10'; input_mgmt_az1_vmotion_pool_end_ip = '198.51.100.17'; input_mgmt_az1_vmotion_gateway_cidr = '198.51.100.1/26'
+        input_mgmt_az1_vsan_pool_start_ip = ''; input_mgmt_az1_vsan_pool_end_ip = ''; input_mgmt_az1_vsan_gateway_cidr = '198.51.100.65/26'
+        input_wld_vc_ip = '203.0.113.11'; input_wld_az1_host1_mgmt_ip = ''; input_wld_az1_mgmt_gateway_cidr = '203.0.113.1/26'
     }
 
     function Invoke-Overview {
-        # Builds a workbook with changed ACL keys and named values, and returns the result of the script.
-        param([hashtable]$Acl = @{}, [hashtable]$Names = @{}, [hashtable]$Parameters = @{}, [string[]]$AclColumns = @('A', 'B', 'D'), [string]$RuntimeIp)
+        # Builds a workbook with changed named values, and returns the result of the script.
+        # -HiddenNames are cells on a hidden sheet, named as in the real workbook. -Without leaves names out of the visible sheet.
+        param([hashtable]$Names = @{}, [hashtable]$HiddenNames = @{}, [string[]]$Without = @(), [string]$HiddenState = 'hidden', [hashtable]$Parameters = @{}, [string]$RuntimeIp)
         $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString())
-        $sheets = [ordered]@{ 'VCF ACL Summary' = @{}; 'Values & names' = @{} }
-        $row = 2; $keyColumn, $valueColumn, $sourceColumn = $AclColumns
-        $sheets['VCF ACL Summary']["${keyColumn}2"] = 'Key  (acl_*_calc Named Range)'; $sheets['VCF ACL Summary']["${valueColumn}2"] = 'Value'; $sheets['VCF ACL Summary']["${sourceColumn}2"] = 'Source / Notes'
+        $sheets = [ordered]@{ 'Values & names' = @{}; 'Hidden sheet' = @{} }
         if ($RuntimeIp) { $sheets['Deploy Management Domain'] = @{ P90 = $RuntimeIp; Q90 = 'VCF services runtime for VCF Automation' } }
-        foreach ($key in $AclValues.Keys) {
-            $row++
-            $sheets['VCF ACL Summary']["$keyColumn$row"] = $key
-            $sheets['VCF ACL Summary']["$valueColumn$row"] = if ($Acl.ContainsKey($key)) { $Acl[$key] } else { $AclValues[$key] }
-            $sheets['VCF ACL Summary']["$sourceColumn$row"] = switch ($key) { 'ip_mgmt_vc' { 'mgmt_vc_ip' } 'subnet_mgmt_vsan' { 'mgmt_az1_vsan_cidr' } default { '' } }
-        }
         $all = $NameValues.Clone(); foreach ($key in $Names.Keys) { $all[$key] = $Names[$key] }
+        foreach ($key in @($Without) + @($HiddenNames.Keys)) { $all.Remove($key) }
         $defined = @{}; $row = 0
         foreach ($key in $all.Keys) { $row++; $sheets['Values & names']["C$row"] = $all[$key]; $defined[$key] = "'Values & names'!`$C`$$row" }
+        foreach ($key in $HiddenNames.Keys) { $row++; $sheets['Hidden sheet']["C$row"] = $HiddenNames[$key]; $defined[$key] = "'Hidden sheet'!`$C`$$row" }
         [void](New-Item -ItemType Directory -Path $folder)
-        Write-TestWorkbook -Path (Join-Path $folder 'workbook.xlsx') -Sheets $sheets -Names $defined
+        Write-TestWorkbook -Path (Join-Path $folder 'workbook.xlsx') -Sheets $sheets -Names $defined -States @{ 'Hidden sheet' = $HiddenState }
         # Custom rules of the person who runs the tests must not change the results
         if (-not $Parameters.ContainsKey('CustomRulesPath')) { $Parameters = $Parameters + @{ CustomRulesPath = '' } }
         & $ScriptFile -WorkbookPath (Join-Path $folder 'workbook.xlsx') -OutputFolder (Join-Path $folder 'out') @Parameters 6>$null
@@ -65,14 +53,59 @@ BeforeAll {
     }
 }
 
-Describe 'Moved cells' {
-    It 'finds the columns of the ACL sheet by their headers' {
-        $moved = Invoke-Overview -AclColumns 'C', 'D', 'F'
-        ($moved.Rules | ConvertTo-Json -Depth 5) -replace "!\w+", '' | Should -Be (((Invoke-Overview).Rules | ConvertTo-Json -Depth 5) -replace "!\w+", '')
-    }
+Describe 'Cells without a name' {
     It 'finds the address of the VCF Automation services runtime by its note' {
         $result = Invoke-Overview -RuntimeIp '192.0.2.36'
         ($result.Endpoints | Where-Object { $_.Address -like '*192.0.2.36*' }) | Should -Not -BeNullOrEmpty
+    }
+}
+
+Describe 'Hidden sheets' {
+    It 'does not read a <State> sheet' -TestCases @(@{ State = 'hidden' }, @{ State = 'veryHidden' }) {
+        param($State)
+        $result = Invoke-Overview -HiddenNames @{ input_mgmt_vc_ip = '192.0.2.99' } -HiddenState $State
+        $result.Endpoints.Address -join ' ' | Should -Not -BeLike '*192.0.2.99*'
+        $endpoint = $result.Endpoints | Where-Object Name -EQ 'vCenter Server'
+        $endpoint.Address | Should -Be 'MISSING: mgmt vc'
+        $endpoint.Where | Should -Be 'cell name input_mgmt_vc_ip, not on a visible sheet'
+    }
+    It 'reads the same sheet when it is visible' {
+        $result = Invoke-Overview -HiddenNames @{ input_mgmt_vc_ip = '192.0.2.99' } -HiddenState 'visible'
+        ($result.Endpoints | Where-Object Name -EQ 'vCenter Server').Address | Should -Be '192.0.2.99'
+    }
+    It 'names the products that the visible sheets do not mention' {
+        $result = Invoke-Overview
+        $result.Products.products_vdefend.Known | Should -BeFalse
+        $result.Rules.Product | Should -Not -Contain 'vDefend'
+        $warning = $result.Warnings | Where-Object { $_ -like 'The visible sheets do not say*' }
+        foreach ($key in 'products_vdefend', 'products_live_recovery', 'products_dsm', 'products_private_ai') { $warning | Should -BeLike "*$key*" }
+        ([xml](Read-Entry $result.File 'xl/worksheets/sheet1.xml')).DocumentElement.InnerText | Should -BeLike '*products_vdefendUnknown*'
+    }
+    It 'does not name a product that -IncludeProduct or -ExcludeProduct settles' {
+        $result = Invoke-Overview -Parameters @{ IncludeProduct = 'products_dsm'; ExcludeProduct = 'products_vdefend' }
+        $warning = $result.Warnings | Where-Object { $_ -like 'The visible sheets do not say*' }
+        $warning | Should -Not -Match 'products_dsm|products_vdefend'
+        $result.Products.products_dsm.Mgmt | Should -BeTrue
+    }
+    It 'reports input cells that are not found, also optional ones' {
+        $result = Invoke-Overview -Without 'input_region_dns2_ip', 'input_mgmt_az1_host4_mgmt_ip'
+        $warning = $result.Warnings | Where-Object { $_ -like '*input cell(s) are not on a visible sheet*' }
+        $warning | Should -BeLike '*input_mgmt_az1_host4_mgmt_ip*input_region_dns2_ip*'
+        ($result.Endpoints | Where-Object Name -EQ 'ESX').Address | Should -Be "192.0.2.101`n192.0.2.102"
+    }
+    It 'does not report input cells that are only empty' {
+        $warning = (Invoke-Overview).Warnings | Where-Object { $_ -like '*input cell(s) are not on a visible sheet*' }
+        $warning | Should -Not -Match 'input_region_dns2_ip|input_mgmt_vc'
+    }
+    It 'uses the host names of the second availability zone when the IP addresses are empty' {
+        $result = Invoke-Overview -Names @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_az2_host1_mgmt_ip = ''; input_mgmt_az2_host1_fqdn = 'esx11.example.com' }
+        ($result.Endpoints | Where-Object Name -EQ 'ESX').Address | Should -BeLike '*esx11.example.com*'
+    }
+    It 'reports a choice that is only on a hidden sheet' {
+        $result = Invoke-Overview -HiddenNames @{ flt_logs_result = 'Included' }
+        $result.Products.products_vcf_ops_logs.Known | Should -BeFalse
+        $result.Warnings | Where-Object { $_ -like 'Choices that are not on a visible sheet*flt_logs_result*' } | Should -Not -BeNullOrEmpty
+        (Invoke-Overview).Warnings | Should -Not -Match 'Choices that are not on a visible sheet'
     }
 }
 
@@ -120,7 +153,7 @@ Describe 'A single management domain' {
         $result.Rules.Product | Should -Not -Contain 'VCF Operations HCX'
         $result.Products.products_vks.Mgmt | Should -BeFalse
     }
-    It 'includes VCF Automation when it is deployed at bring-up, unlike the ACL sheet' {
+    It 'includes VCF Automation when it is deployed at bring-up' {
         $result.Products.products_vcf_automation.Mgmt | Should -BeTrue
         ($result.Endpoints | Where-Object Name -EQ 'VCF Automation').Address | Should -BeLike "192.0.2.35*192.0.2.85-192.0.2.89*"
     }
@@ -128,23 +161,19 @@ Describe 'A single management domain' {
 
 Describe 'Workbook choices' {
     It 'reports a missing address with the cell to fill in' {
-        $result = Invoke-Overview -Acl @{ ip_mgmt_vc = '' }
+        $result = Invoke-Overview -Names @{ input_mgmt_vc_ip = '' }
         $endpoint = $result.Endpoints | Where-Object Name -EQ 'vCenter Server'
         $endpoint.Address | Should -Be 'MISSING: mgmt vc'
         $endpoint.Where | Should -Match "^'Values & names'!C\d+$"
         $result.Warnings | Should -Contain "$(@($result.Endpoints | Where-Object Address -Like '*MISSING:*').Count) endpoint(s) miss an address that belongs in the workbook. See MISSING on the Endpoints sheet."
     }
     It 'does not ask for the extra nodes of a single-node deployment' {
-        $nodes = @{ ip_mgmt_nsxt_mgrb = ''; ip_mgmt_nsxt_mgrc = '' }
-        ((Invoke-Overview -Acl $nodes).Endpoints | Where-Object Name -EQ 'NSX Manager').Complete | Should -BeFalse
-        ((Invoke-Overview -Acl $nodes -Names @{ mgmt_domain_vcf_operations_ha_mode_chosen = 'Simple (Single-Node)' }).Endpoints | Where-Object Name -EQ 'NSX Manager').Complete | Should -BeTrue
-    }
-    It 'calculates a subnet from the gateway, because the ACL sheet assumes a /24' {
-        $result = Invoke-Overview -Acl @{ subnet_mgmt_vsan = '198.51.100.0/26' } -Names @{ input_mgmt_az1_vsan_gateway_cidr = '198.51.100.65/26' }
-        (Find-Rule $result 'ESX vSAN' 'ESX vSAN' '2233').SourceAddress | Should -Be '198.51.100.64/26'
+        $nodes = @{ input_mgmt_nsxt_mgrb_ip = ''; input_mgmt_nsxt_mgrc_ip = '' }
+        ((Invoke-Overview -Names $nodes).Endpoints | Where-Object Name -EQ 'NSX Manager').Complete | Should -BeFalse
+        ((Invoke-Overview -Names ($nodes + @{ mgmt_domain_vcf_operations_ha_mode_chosen = 'Simple (Single-Node)' })).Endpoints | Where-Object Name -EQ 'NSX Manager').Complete | Should -BeTrue
     }
     It 'writes consecutive hosts as a range' {
-        $result = Invoke-Overview -Acl @{ ip_mgmt_esxi_hosts = '192.0.2.101,192.0.2.102,192.0.2.103,192.0.2.110' }
+        $result = Invoke-Overview -Names @{ input_mgmt_az1_host3_mgmt_ip = '192.0.2.103'; input_mgmt_az1_host4_mgmt_ip = '192.0.2.110' }
         ($result.Endpoints | Where-Object Name -EQ 'ESX').Address | Should -Be "192.0.2.101-192.0.2.103`n192.0.2.110"
     }
     It 'keeps the domains apart' {
@@ -156,7 +185,8 @@ Describe 'Workbook choices' {
         Find-Rule $result 'ESX vSAN' 'ESX vSAN' '2233' 'Wld' | Should -BeNullOrEmpty
     }
     It 'adds the second availability zone and the witness for a stretched cluster' {
-        $names = @{ mgmt_stretched_cluster_result = 'Included'; mgmt_az2_host1_mgmt_ip = '203.0.113.101'; mgmt_az2_host2_mgmt_ip = '203.0.113.102'; mgmt_az2_vmotion_cidr = '203.0.113.128/26' }
+        $names = @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_az2_host1_mgmt_ip = '203.0.113.101'; input_mgmt_az2_host2_mgmt_ip = '203.0.113.102'
+            input_mgmt_az2_vmotion_network = '203.0.113.128'; input_mgmt_az2_vmotion_mask = '255.255.255.192' }
         $result = Invoke-Overview -Names $names
         (Find-Rule $result 'ESX' 'vCenter Server' '443').SourceAddress | Should -Be "192.0.2.101`n192.0.2.102`n203.0.113.101`n203.0.113.102"
         (Find-Rule $result 'ESX vMotion' 'ESX vMotion' '8000').SourceAddress | Should -Be "198.51.100.10-198.51.100.17`n203.0.113.128/26"
@@ -168,7 +198,7 @@ Describe 'Workbook choices' {
         @{ Result = 'Included'; Provider = 'Open LDAP'; Status = $null }
     ) {
         param($Result, $Provider, $Status)
-        $overview = Invoke-Overview -Acl @{ ip_vidb_vip = '192.0.2.41' } -Names @{ flt_vidb_vip_ip = '192.0.2.41'; flt_vidb_result = $Result; flt_vidb_identity_provider_chosen = $Provider }
+        $overview = Invoke-Overview -Names @{ input_flt_vidb_vip_ip = '192.0.2.41'; flt_vidb_result = $Result; flt_vidb_identity_provider_chosen = $Provider }
         (Find-Rule $overview 'VCF Identity Broker' 'Microsoft Active Directory*' '3269').Status | Should -Be $Status
     }
     It 'follows -IncludeProduct and -ExcludeProduct' {
@@ -178,7 +208,8 @@ Describe 'Workbook choices' {
         { Invoke-Overview -Parameters @{ IncludeProduct = 'products_other' } } | Should -Throw "Unknown product*"
     }
     It 'stops when the workbook has no calculated values' {
-        { Invoke-Overview -Acl @{ products_sddc_manager = '' } } | Should -Throw '*has no calculated values*'
+        { Invoke-Overview -Names @{ mgmt_stretched_cluster_result = '' } } | Should -Throw '*has no calculated values*'
+        { Invoke-Overview -Without 'mgmt_stretched_cluster_result' } | Should -Throw '*mgmt_stretched_cluster_result*'
     }
 }
 
@@ -229,7 +260,7 @@ Describe 'Own rules and corrections' {
 
 Describe 'The Excel file' {
     It 'has four sheets with well-formed XML and escaped text' {
-        $result = Invoke-Overview -Acl @{ ip_mgmt_vc = '192.0.2.11 <&>' }
+        $result = Invoke-Overview -Names @{ input_mgmt_vc_ip = '192.0.2.11 <&>' }
         Split-Path $result.File -Leaf | Should -Match '^test-m01-firewall-\d{8}-\d{6}\.xlsx$'
         ([xml](Read-Entry $result.File 'xl/workbook.xml')).workbook.sheets.sheet.name | Should -Be @('Summary', 'Rules', 'Conditions', 'Endpoints')
         $rules = [xml](Read-Entry $result.File 'xl/worksheets/sheet2.xml')

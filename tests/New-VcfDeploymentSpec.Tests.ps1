@@ -177,6 +177,23 @@ Describe 'Cell names and labels' {
     It 'reports no missing names for the normal workbook' {
         Get-Content -LiteralPath $normal.Report -Raw | Should -Not -BeLike '*cell name(s) are not in this workbook*'
     }
+    It 'does not report cells that are in the workbook as not found' {
+        # The generated workbook is smaller than the real one, so some cells are really not there
+        $line = "$((Get-Content -LiteralPath $normal.Report) -like '*Cells not found*')"
+        $line | Should -BeLike '*input_region_ntp2_server*'
+        foreach ($name in ($TestNames.Values -split '\r?\n' | ForEach-Object { $_.Split('|')[1] })) { $line | Should -Not -Match "\b$name\b" }
+    }
+    It 'reports an optional and a required cell without a name and label' {
+        $changes = @{ 'Deploy Management Domain' = @{} }
+        $drop = 'input_region_dns2_ip', 'input_mgmt_vc_fqdn'
+        foreach ($line in ($TestNames['Deploy Management Domain'] -split '\r?\n')) { $ref, $name = $line.Split('|'); if ($name -in $drop) { $changes['Deploy Management Domain'][($ref -replace '^L', 'J')] = 'Another label' } }
+        $changes['Deploy Management Domain'].Count | Should -Be 2
+        $result = Invoke-SpecScript -Changes $changes -Parameters @{ Task = 'Installer' } -Workbook @{ NoNames = $true }
+        $line = (Get-Content -LiteralPath $result.Report) -like '*Cells not found*'
+        $line | Should -BeLike "*input_region_dns2_ip ('Deploy Management Domain' DNS / Server #2)*"
+        $line | Should -BeLike '*input_mgmt_vc_fqdn*'
+        (Read-Json $result.InstallerSpec).vcenterSpec.vcenterHostname | Should -BeLike 'MISSING*'
+    }
     It 'gives the same deferred components when <Name>' -TestCases @(
         @{ Name = 'rows and columns moved'; Workbook = @{ MoveRows = 7; MoveColumns = 2 } }
         @{ Name = 'the cells have no names'; Workbook = @{ NoNames = $true } }
@@ -189,6 +206,19 @@ Describe 'Cell names and labels' {
     It 'follows the cell name when a label has another text' {
         $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ J196 = 'Renamed label' } } -Parameters @{ Task = 'Installer' }
         (Read-Json $result.InstallerSpec).vcenterSpec.vcenterHostname | Should -Be 'vc01.example.com'
+    }
+    It 'does not read a <State> sheet' -TestCases @(@{ State = 'hidden' }, @{ State = 'veryHidden' }) {
+        param($State)
+        $parameters = @{ Task = 'Installer'; DeploymentOption = 'DeferredComponents' }
+        $shown = Get-Content -LiteralPath (Invoke-SpecScript -Parameters $parameters).InstallerSpec -Raw
+        $hidden = Get-Content -LiteralPath (Invoke-SpecScript -Parameters $parameters -Workbook @{ States = @{ 'Deploy Fleet Management Day-N' = $State } }).InstallerSpec -Raw
+        $fqdn = ($TestRows['Deploy Fleet Management Day-N'] -split '\r?\n' | Where-Object { $_ -like '21|*' }).Split('|')[2]
+        $shown | Should -BeLike "*$fqdn*"
+        $hidden | Should -Not -BeLike "*$fqdn*"
+        $hidden | Should -BeLike '*MISSING*'
+    }
+    It 'stops when the sheet with the management domain is hidden' {
+        { Invoke-SpecScript -Workbook @{ States = @{ 'Deploy Management Domain' = 'hidden' } } } | Should -Throw "*no visible 'Deploy Management Domain' sheet*"
     }
     It 'names the moved cell of a missing value' {
         $result = Invoke-SpecScript -Changes @{ 'Deploy Management Domain' = @{ L196 = '' } } -Parameters @{ Task = 'Installer' } -Workbook @{ MoveRows = 7; MoveColumns = 2 }

@@ -20,6 +20,8 @@
     Nothing is silently guessed: an address that is not in the workbook is written as MISSING (it belongs in the
     workbook) or TO FILL IN (it is not a workbook value). Rules inside one appliance or cluster are left out.
 
+    Hidden sheets are not read. The overview names the products that the visible sheets do not mention.
+
     The workbook is read from the saved cell values, so save it in Excel first. The script makes no network
     connections. Excel and extra modules are not needed. Works in Windows PowerShell 5.1 and PowerShell 7.
 
@@ -38,8 +40,8 @@
     if it exists. See firewall\README.md for the format. Use '' to ignore the default file.
 
 .PARAMETER IncludeProduct
-    Products to include, whatever the workbook says. Use this for products the workbook only has on a hidden
-    sheet, such as products_dsm, products_vdefend, products_live_recovery and products_private_ai.
+    Products to include, whatever the workbook says. Use this for products the visible sheets do not have:
+    products_dsm, products_vdefend, products_live_recovery and products_private_ai.
 
 .PARAMETER ExcludeProduct
     Products to leave out, whatever the workbook says.
@@ -51,9 +53,11 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.2 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.3 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
-    1.2  No fixed cells any more: values are found by their cell name, or by their key or note in the workbook.
+    1.3  Hidden sheets are not read. Products that the visible sheets do not mention are reported.
+         Cells that are not in the workbook are reported, also when they are optional.
+    1.2  No fixed cells any more: values are found by their cell name, or by their note in the workbook.
     1.1  Own rules, corrections and addresses from custom-firewall-rules.json (-CustomRulesPath).
     1.0  First version.
 #>
@@ -68,8 +72,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.2'
-$AclSheet = 'VCF ACL Summary'
+$ScriptVersion = '1.3'
 $MainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 $RelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -145,7 +148,7 @@ function Select-Xml2($Node, [string]$XPath) {
 }
 
 function Open-Workbook([string]$Path) {
-    # Reads the sheet list, the shared strings and the defined names. Sheets are read when they are first needed.
+    # Reads the list of visible sheets, the shared strings and the defined names. Sheets are read when they are first needed.
     $Script:Zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Path).ProviderPath)
     $book = Read-ZipXml 'xl/workbook.xml'
     if (-not $book) { throw "'$Path' is not an .xlsx workbook." }
@@ -153,6 +156,7 @@ function Open-Workbook([string]$Path) {
     foreach ($rel in (Read-ZipXml 'xl/_rels/workbook.xml.rels').DocumentElement.ChildNodes) { if ($rel.Attributes) { $targets[$rel.GetAttribute('Id')] = $rel.GetAttribute('Target') } }
     $Script:SheetFiles = @{}; $Script:Sheets = @{}
     foreach ($s in (Select-Xml2 $book '//x:sheets/x:sheet')) {
+        if ($s.GetAttribute('state') -in 'hidden', 'veryHidden') { continue }   # hidden sheets are never read
         $target = $targets[$s.GetAttribute('id', $RelNs)].TrimStart('/')
         if (-not $target.StartsWith('xl/')) { $target = "xl/$target" }
         $Script:SheetFiles[$s.GetAttribute('name')] = $target
@@ -160,7 +164,8 @@ function Open-Workbook([string]$Path) {
     $Script:Names = @{}
     foreach ($d in (Select-Xml2 $book '//x:definedNames/x:definedName')) {
         if ($d.InnerText -match "^'?(.+?)'?!\`$?([A-Z]+)\`$?(\d+)$" -and -not $d.HasAttribute('localSheetId')) {
-            $Script:Names[$d.GetAttribute('name')] = [pscustomobject]@{ Sheet = $Matches[1] -replace "''", "'"; Cell = $Matches[2] + $Matches[3] }
+            $cell = [pscustomobject]@{ Sheet = $Matches[1] -replace "''", "'"; Cell = $Matches[2] + $Matches[3] }
+            if ($Script:SheetFiles.ContainsKey($cell.Sheet)) { $Script:Names[$d.GetAttribute('name')] = $cell }
         }
     }
     $Script:Shared = New-Object System.Collections.Generic.List[string]
@@ -194,23 +199,16 @@ function Get-NextColumn([string]$Column, [int]$Offset) {
     $n = 0; foreach ($ch in $Column.ToCharArray()) { $n = $n * 26 + [int]$ch - 64 }
     return ConvertTo-ColumnName ($n + $Offset)
 }
-function Read-AclSheet {
-    # The row of every key, and the columns, which have the headers "Key (...)", "Value", "Type" and "Source / Notes".
-    [void](Get-Cell $AclSheet 'A1')
-    $cells = $Script:Sheets[$AclSheet]
-    $header = $cells.Keys | Where-Object { $cells[$_] -like 'Key *(*' } | Sort-Object { [int]($_ -replace '\D', '') } | Select-Object -First 1
-    if (-not $header) { throw "The sheet '$AclSheet' has no header 'Key'. Is this a VCF 9.1.1 or 9.1.2 Planning and Preparation Workbook?" }
-    $headerRow = $header -replace '\D', ''; $keyColumn = $header -replace '\d', ''
-    $Script:AclValue = $Script:AclSource = $null
-    foreach ($ref in $cells.Keys) {
-        if ($ref -match "^([A-Z]+)$headerRow$") { if ($cells[$ref] -eq 'Value') { $Script:AclValue = $Matches[1] } elseif ($cells[$ref] -like 'Source*') { $Script:AclSource = $Matches[1] } }
-    }
-    if (-not $Script:AclValue -or -not $Script:AclSource) { throw "The sheet '$AclSheet' has no header 'Value' or 'Source / Notes'." }
-    $Script:AclRows = @{}
-    foreach ($ref in $cells.Keys) { if ($ref -match "^$keyColumn(\d+)$") { $Script:AclRows[$cells[$ref]] = [int]$Matches[1] } }
+function Get-Choice([string]$Name) {
+    # A choice that decides which rules apply. A name that is not on a visible sheet is reported.
+    if (-not $Script:Names.ContainsKey($Name)) { [void]$Script:Unread.Add($Name) }
+    return Get-Name $Name
 }
-function Get-AclCell([string]$Key) { return "'$AclSheet'!$Script:AclValue$($Script:AclRows[$Key])" }
-function Get-Acl([string]$Key) { if ($Script:AclRows.ContainsKey($Key)) { return Get-Cell $AclSheet "$Script:AclValue$($Script:AclRows[$Key])" }; return $null }
+function Get-Input([string]$Name) {
+    # The value of an input cell. A name that is not on a visible sheet is reported.
+    if (-not $Script:Names.ContainsKey($Name)) { [void]$Script:NotFound.Add($Name) }
+    return Get-Name $Name
+}
 function Find-NotedCell([string]$Sheet, [string]$Note) {
     # A cell without a name: the value stands left of its text in the column Notes.
     [void](Get-Cell $Sheet 'A1')
@@ -224,53 +222,46 @@ function Find-NotedCell([string]$Sheet, [string]$Note) {
 
 #region ---------- Products and conditions ----------
 function Get-ProductChoices($ProductKeys) {
-    # The ACL sheet decides, except where its formula does not match the choices elsewhere in the workbook.
+    # Per domain the cell with the choice. $null as value: the visible sheets do not say whether the product is deployed.
     $choices = @{}
+    $isIncluded = { param($name) $v = Get-Choice $name; if ($v) { $v -eq 'Included' } }
     foreach ($key in $ProductKeys) {
-        $acl = Get-Acl $key
-        $mgmt = $wld = $acl -eq 'Included'
-        $basis = Get-AclCell $key
-        # Per domain: the named range that holds the choice. A name that does not exist leaves the ACL value.
-        $perDomain = switch ($key) {
-            'products_avi_load_balancer' { 'mgmt_avi_loadbalancer_result', 'wld_avi_loadbalancer_result' }
-            'products_vks' { 'mgmt_supervisor_result', 'wld_iaas_result' }
-            'products_hcx' { 'mgmt_hcx_result', 'wld_hcx_result' }
-        }
-        if ($perDomain) {
-            $values = @($perDomain | ForEach-Object { Get-Name $_ })
-            if ($values[0]) { $mgmt = $values[0] -eq 'Included' }
-            if ($values[1]) { $wld = $values[1] -eq 'Included' }
-            if ($values[0] -or $values[1]) { $basis = (@($perDomain | ForEach-Object { Get-NameCell $_ }) | Where-Object { $_ }) -join ' and ' }
-            if ($key -eq 'products_hcx' -and $acl -eq 'Included') { $mgmt = $true; $basis += "; '$AclSheet' says Included" }
-            if ($key -eq 'products_vks') { $basis += "; the ACL sheet says Included as soon as a drop-down has its default value" }
-        }
+        $mgmt = $wld = $null; $names = @(); $basis = ''
         switch ($key) {
-            'products_mgmt_nsx_edge' { $wld = $false }
-            'products_wld_nsx_edge' { $mgmt = $false }
+            { $_ -in 'products_sddc_manager', 'products_vcf_ms', 'products_vcenter', 'products_esxi', 'products_nsx_manager', 'products_vcf_operations' } { $mgmt = $wld = $true; $basis = 'Always part of VCF' }
+            'products_mgmt_nsx_edge' { $names = @('mgmt_vns_result'); $mgmt = & $isIncluded $names[0]; $wld = $false }
+            'products_wld_nsx_edge' { $names = @('wld_bgp_result'); $mgmt = $false; $wld = & $isIncluded $names[0] }
+            'products_avi_load_balancer' { $names = 'mgmt_avi_loadbalancer_result', 'wld_avi_loadbalancer_result' }
+            'products_vks' { $names = 'mgmt_supervisor_result', 'wld_iaas_result' }
+            'products_hcx' { $names = 'mgmt_hcx_result', 'wld_hcx_result' }
+            { $_ -in 'products_vcf_ops_logs', 'products_vcf_realtime_analytics' } { $names = @('flt_logs_result'); $mgmt = $wld = & $isIncluded $names[0] }
+            'products_vcf_ops_networks' { $names = @('flt_net_result'); $mgmt = $wld = & $isIncluded $names[0] }
             'products_vsan' {
-                $storage = Get-Name 'wld_principal_storage_chosen'
-                if ($storage) { $wld = $storage -like 'vSAN*'; $basis += "; workload domain: $(Get-NameCell 'wld_principal_storage_chosen')" }
+                $names = 'mgmt_principal_storage_chosen', 'wld_principal_storage_chosen'
+                $storage = Get-Choice $names[0]; if ($storage) { $mgmt = $storage -match '^vSAN-(ESA|OSA)$' }
+                $storage = Get-Choice $names[1]; if ($storage) { $wld = $storage -like 'vSAN*' }
             }
             'products_vcf_vidb' {
-                # The ACL sheet looks at the authentication setup, but the Identity Broker is already there after bring-up.
-                $cell = 'flt_vidb_vip_ip', 'flt_vidb_vip_fqdn' | Where-Object { Get-Name $_ } | Select-Object -First 1
-                if (-not $mgmt -and $cell) { $mgmt = $wld = $true; $basis = "$(Get-NameCell "input_$cell") is filled in; the ACL sheet looks only at the authentication setup" }
+                # The Identity Broker is already there after bring-up, also when authentication is set up later.
+                $names = @('flt_vidb_result'); $mgmt = $wld = & $isIncluded $names[0]
+                $cell = 'input_flt_vidb_vip_ip', 'input_flt_vidb_vip_fqdn' | Where-Object { Get-Input $_ } | Select-Object -First 1
+                if (-not $mgmt -and $cell) { $mgmt = $wld = $true; $basis = "$(Get-NameCell $cell) is filled in" }
             }
             'products_vcf_automation' {
-                # The ACL formula is the wrong way round: 'Unselected' means that Automation IS deployed at bring-up.
-                $skipped = $Script:Deferred -and (Get-Name 'flt_def_vcf_skip_vcfa_chosen') -eq 'Selected'
-                if ((Get-Name 'mgmt_domain_vcf_automation_later_chosen') -eq 'Unselected') {
-                    $mgmt = $wld = -not $skipped
-                    $basis = "$(Get-NameCell 'mgmt_domain_vcf_automation_later_chosen') is Unselected, so VCF Automation is deployed; the ACL sheet reads this the other way round"
-                    if ($skipped) { $basis = "$(Get-NameCell 'flt_def_vcf_skip_vcfa_chosen') skips VCF Automation" }
-                }
-                elseif ($mgmt) { $basis += '; an existing instance, or deployed later' }
+                # 'Selected' is an existing instance, or one that is deployed later.
+                $names = @('mgmt_domain_vcf_automation_later_chosen'); $later = Get-Choice $names[0]
+                if ($later) { $mgmt = $wld = $true; $basis = "$(Get-NameCell $names[0]) is $later, so VCF Automation is $(if ($later -eq 'Selected') { 'there already, or deployed later' } else { 'deployed at bring-up' })" }
+                if ($later -eq 'Unselected' -and $Script:Deferred -and (Get-Choice 'flt_def_vcf_skip_vcfa_chosen') -eq 'Selected') { $mgmt = $wld = $false; $basis = "$(Get-NameCell 'flt_def_vcf_skip_vcfa_chosen') skips VCF Automation" }
             }
         }
-        if ($key -in $IncludeProduct) { $mgmt = $wld = $true; $basis = '-IncludeProduct' }
+        if ($key -in 'products_avi_load_balancer', 'products_vks', 'products_hcx') { $mgmt = & $isIncluded $names[0]; $wld = & $isIncluded $names[1] }
+        if (-not $basis) { $basis = @($names | ForEach-Object { Get-NameCell $_ } | Where-Object { $_ }) -join ' and ' }
+        if (-not $Script:HasWorkload) { $wld = $false }
+        if ($key -in $IncludeProduct) { $mgmt = $true; $wld = $Script:HasWorkload; $basis = '-IncludeProduct' }
         if ($key -in $ExcludeProduct) { $mgmt = $wld = $false; $basis = '-ExcludeProduct' }
-        $wld = $wld -and $Script:HasWorkload
-        $choices[$key] = [pscustomobject]@{ Key = $key; Acl = $acl; Mgmt = $mgmt; Wld = $wld; Shared = $mgmt -or $wld; Basis = $basis }
+        $known = $null -ne $mgmt -and $null -ne $wld
+        if (-not $known) { $basis = "Not on the visible sheets$(if ($basis) { " (only $basis)" }). Use -IncludeProduct $key if it is deployed" }
+        $choices[$key] = [pscustomobject]@{ Key = $key; Known = $known; Mgmt = $mgmt; Wld = $wld; Shared = $mgmt -or $wld; Basis = $basis }
     }
     return $choices
 }
@@ -280,16 +271,16 @@ function Test-Product([string]$Key, [string]$Domain) { return [bool]$Script:Prod
 function Get-FlagState([string]$Flag, [string]$Domain) {
     # 'true', 'false' or, when the workbook does not settle it, the question to answer.
     if ($Flag -eq 'condition_active_directory') {
-        if ((Get-Name 'flt_vidb_identity_provider_chosen') -ne 'AD/LDAP') { return 'false' }
-        if ((Get-Name 'flt_vidb_result') -eq 'Included') { return 'true' }
+        if ((Get-Choice 'flt_vidb_identity_provider_chosen') -ne 'AD/LDAP') { return 'false' }
+        if ((Get-Choice 'flt_vidb_result') -eq 'Included') { return 'true' }
         return 'Active Directory is the identity provider'
     }
     $domains = if ($Domain -eq 'Shared') { 'mgmt', 'wld' } else { $Domain.ToLowerInvariant() }
     foreach ($d in $domains) {
         if ($d -eq 'wld' -and -not $Script:HasWorkload) { continue }
-        if ((Get-Acl ($Flag -replace '^condition_', "condition_${d}_")) -eq 'true') { return 'true' }
         # A stretched cluster always has a witness, also when its FQDN is not filled in yet.
-        if ($Flag -eq 'condition_vsan_witness' -and $Script:Stretched[$d]) { return 'true' }
+        if ($Flag -eq 'condition_vsan_witness' -and ($Script:Stretched[$d] -or (Get-Input "input_${d}_witness_fqdn"))) { return 'true' }
+        if ($Flag -eq 'condition_nsx_federation' -and (Get-Choice "${d}_nsxt_federation_result") -eq 'Included') { return 'true' }
     }
     return 'false'
 }
@@ -341,45 +332,87 @@ function Join-ConsecutiveIP([string[]]$Values) {
 }
 
 function Get-KeyValue([string]$Key) {
-    # Value of a key on the ACL sheet or of a named range, with an FQDN or the deferred cells as fallback.
-    $isAcl = $Script:AclRows.ContainsKey($Key)
+    # Value of a key of the port list, from the input cells on the visible sheets. The FQDN is used when there is no IP address.
+    $names = @(Get-InputNames $Key)
+    Add-NotFound $Key $names
     if ($Key -match '^subnet_|_cidr$') {
-        # The ACL sheet turns the gateway into x.x.x.0, which is wrong for a subnet other than /24. Use the input cell.
-        foreach ($text in @(Get-InputNames $Key | ForEach-Object { Get-Name $_ }) + @(if ($isAcl) { Get-Acl $Key })) { $subnet = ConvertTo-Subnet $text; if ($subnet) { return $subnet } }
+        foreach ($name in $names) {
+            $text = Get-Name $name
+            if ($text -and $name -match '_network$') { $text = Join-NetworkMask $text (Get-Input ($name -replace '_network$', '_mask')) }
+            $subnet = ConvertTo-Subnet $text; if ($subnet) { return $subnet }
+        }
         return $null
     }
-    $value = if ($isAcl) { Get-Acl $Key } else { Get-Name $Key }
-    if (-not $value -and $Script:Deferred -and $Key -like 'ip_vcfa_*') {
-        $value = Get-Name @{ ip_vcfa_vip = 'flt_def_vra_virtual_ip'; ip_vcfa_sr = 'flt_def_auto_sr_ip'; ip_vcfa_pool_start = 'flt_def_auto_node_pool_start_ip'; ip_vcfa_pool_end = 'flt_def_auto_node_pool_end_ip' }[$Key]
-    }
-    # The workbook takes the Edge address out of its CIDR with a function that older Excel versions do not have.
-    if (-not $value -and $Key -match '^ip_(mgmt|wld)_nsx_(en\d)$') { $value = "$(Get-Name "input_$($Matches[1])_az1_$($Matches[2])_mgmt_cidr")".Split('/')[0] }
-    # This address has a cell in the workbook, but no name and no place on the ACL sheet.
-    if (-not $value -and $Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred) { if ($Script:VcfaRuntimeCell) { $value = Get-Cell $Script:VcfaRuntimeCell.Sheet $Script:VcfaRuntimeCell.Cell } }
-    if (-not $value) { $value = if ($isAcl) { Get-Acl ($Key -replace '^ip_', 'fqdn_') } elseif ($Key -match '_ip$') { Get-Name ($Key -replace '_ip$', '_fqdn') } }
+    # The hosts of a domain are one key
+    if ($Key -match '^(ip|fqdn)_\w+_esxi_hosts$') { $value = @($names | ForEach-Object { Get-Name $_ } | Where-Object { $_ }) -join ',' }
+    else { $value = $names | ForEach-Object { Get-Name $_ } | Select-Object -First 1 }
+    # The address of an Edge node is filled in with its prefix length
+    if ($Key -match '_nsx_en\d$') { $value = "$value".Split('/')[0] }
+    # This address has a cell in the workbook, but no name
+    if (-not $value -and $Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred -and $Script:VcfaRuntimeCell) { $value = Get-Cell $Script:VcfaRuntimeCell.Sheet $Script:VcfaRuntimeCell.Cell }
+    if (-not $value -and $Key -match '^ip_') { return Get-KeyValue ($Key -replace '^ip_', 'fqdn_') }
+    if (-not $value -and $Key -match '_ip$' -and $Key -notmatch '_pool_(start|end)_ip$') { return Get-KeyValue ($Key -replace '(_host\d+)_mgmt_ip$', '$1_ip' -replace '_ip$', '_fqdn') }
     return $value
+}
+function Add-NotFound([string]$Key, [string[]]$Names) {
+    # Remembers the names of a key that are not on a visible sheet. A subnet has one of three names, so one of them is enough.
+    if ($Key -match '_avilb_mgr[abc]_fqdn$|^fqdn_\w+_avilb_mgr[abc]$') { return }   # the workbook has no such cells
+    if ($Key -eq 'ip_vcfa_sr' -and $Script:VcfaRuntimeCell) { return }
+    foreach ($group in ($Names | Group-Object { $_ -replace '(_gateway_cidr|_cidr|_network)$', '' })) {
+        if (-not @($group.Group | Where-Object { $Script:Names.ContainsKey($_) }).Count) { [void]$Script:NotFound.Add($group.Group[0]) }
+    }
+}
+function Join-NetworkMask([string]$Network, [string]$Mask) {
+    # 192.0.2.0 and 255.255.255.0 -> 192.0.2.0/24
+    $number = ConvertTo-IPNumber $Mask
+    if ($null -eq $number) { return $null }
+    return "$Network/$([Convert]::ToString($number, 2).TrimEnd('0').Length)"
 }
 
 function Get-InputNames([string]$Key) {
-    # Named ranges where someone may fill in a key, the input cells first. On the ACL sheet, the column Source / Notes has the name.
-    $name = $Key
-    if ($Script:AclRows.ContainsKey($Key)) {
-        $source = Get-Cell $AclSheet "$Script:AclSource$($Script:AclRows[$Key])"
-        if ($source -match 'Day-0:\s*(\w+).*Deferred:\s*(\w+).*Switch:\s*(\w+)') { $name = if ((Get-Name $Matches[3]) -eq 'Selected') { $Matches[2] } else { $Matches[1] } }
-        else { $name = "$source" -replace '1\.\.16', '1' }
+    # Names of the input cells of a key, in order of preference. Other keys are the name of a cell, with or without input_.
+    $x = if ($Key -like 'fqdn_*') { 'fqdn' } else { 'ip' }
+    $name = $Key -replace '^(ip|fqdn|subnet)_', ''
+    $names = switch -Regex ($name) {
+        '^dns(\d)$' { "region_dns$($Matches[1])_ip"; break }
+        '^ntp(\d)$' { "region_ntp$($Matches[1])_server"; break }
+        '^sddc_mgr$' { "sddc_mgr_$x"; break }
+        '^lc$' { if ($Script:Deferred) { "flt_def_vcf_operations_lc_$x" } else { "flt_lc_$x" }; break }
+        '^ops_(vip|proxy|node[abc])$' {
+            $node = $Matches[1] -replace 'vip', 'virtual'
+            if ($Script:Deferred) { "flt_def_vcf_operations_${node}_$x" } else { "xreg_vrops_$($node -replace 'proxy', 'collector')_$x" }; break
+        }
+        '^vcfa_vip$' { if ($Script:AutomationLater) { "vcf_automation_vip_$x" } else { "xreg_vra_virtual_$x" }; if ($Script:Deferred) { "flt_def_vra_virtual_$x" }; break }
+        '^vcfa_sr$' { if ($Script:AutomationLater) { "vcf_automation_sr_$x" } else { "flt_auto_sr_$x" }; if ($Script:Deferred) { "flt_def_auto_sr_$x" }; break }
+        '^vcfa_pool_(start|end)$' { $end = $Matches[1]; if (-not $Script:AutomationLater) { "flt_auto_node_pool_${end}_ip" }; if ($Script:AutomationLater -or $Script:Deferred) { "flt_def_auto_node_pool_${end}_ip" }; break }
+        '^vcfms_pool_(start|end)$' { "flt_vcfms_node_pool_$($Matches[1])_ip"; break }
+        '^net_proxy$' { "flt_net_prxy_$x"; break }
+        '^(logs_vip|vidb_vip|net_nodea)$' { "flt_${name}_$x"; break }
+        '^(mgmt|wld)_esxi_hosts$' { $d = $Matches[1]; foreach ($n in 1..16) { "${d}_az1_host${n}_$(if ($x -eq 'ip') { 'mgmt_ip' } else { 'fqdn' })" }; break }
+        '^(mgmt|wld)_nsx_(en\d)$' { "$($Matches[1])_az1_$($Matches[2])_mgmt_cidr"; break }
+        '^(mgmt|wld)_supvr_api$' { "$($Matches[1])_supvr_api_server_fqdn"; break }
+        '^(mgmt|wld)_(vmotion|vsan)_pool_(start|end)$' { "$($Matches[1])_az1_$(if ("$($Matches[1])_$($Matches[2])" -eq 'wld_vsan') { 'principal_storage' } else { $Matches[2] })_pool_$($Matches[3])_ip"; break }
+        default {
+            if ($Key -match '^subnet_(mgmt|wld)_(\w+)$') { "$($Matches[1])_az1_$($Matches[2] -replace '^esxi_mgmt$', 'mgmt' -replace '^vm_mgmt$', 'mgmt_vm')_cidr" }
+            elseif ($Key -match '^(ip|fqdn)_') { "${name}_$x" }
+            else { $Key -replace '^input_', '' }
+        }
     }
-    return "input_$name", "input_$($name -replace '_ip$', '_cidr')", "input_$($name -replace '_cidr$', '_gateway_cidr')", $name
+    foreach ($n in $names) {
+        "input_$n"
+        if ($n -match '_cidr$') { "input_$($n -replace '_cidr$', '_gateway_cidr')"; "input_$($n -replace '_cidr$', '_network')" }
+    }
 }
 function Get-KeyCell([string]$Key) {
-    # The cell where someone fills in this value: the input cell when it can be traced, otherwise the calculated one.
+    # The cell where someone fills in this value.
     if ($Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred -and $Script:VcfaRuntimeCell) { return "'$($Script:VcfaRuntimeCell.Sheet)'!$($Script:VcfaRuntimeCell.Cell)" }
-    foreach ($n in (Get-InputNames $Key)) { $cell = Get-NameCell $n; if ($cell) { return $cell } }
-    if ($Script:AclRows.ContainsKey($Key)) { return Get-AclCell $Key }
-    return "named range $Key"
+    $names = @(Get-InputNames $Key)
+    foreach ($n in $names) { $cell = Get-NameCell $n; if ($cell) { return $cell } }
+    return "cell name $($names[0]), not on a visible sheet"
 }
 
 function Get-Az2Keys([string]$Key) {
-    # Named ranges of the second availability zone that belong to a key on the ACL sheet, which has only the first.
+    # Named ranges of the second availability zone that belong to a key of the first.
     if ($Key -notmatch '^(ip|subnet)_(mgmt|wld)_(esxi_hosts|esxi_mgmt|vmotion|vsan|host_overlay)(_pool_start|_pool_end)?$') { return }
     $d = $Matches[2]; $what = $Matches[3]; $pool = $Matches[4]
     if (-not $Script:Stretched[$d]) { return }
@@ -424,7 +457,7 @@ function Get-Addresses([string[]]$Keys) {
 function Test-OptionalKey([string]$Key) {
     # Cells that may stay empty: second servers, and the extra nodes of a deployment model with one node.
     if ($Key -match '^ip_(dns2|ntp2)$|avilb_mgr[abc]') { return $true }
-    $model = if ($Key -like 'ip_wld_*') { Get-Name 'wld_nsx_ha_mode_chosen' } else { Get-Name 'mgmt_domain_vcf_operations_ha_mode_chosen' }
+    $model = if ($Key -like 'ip_wld_*') { Get-Choice 'wld_nsx_ha_mode_chosen' } else { Get-Choice 'mgmt_domain_vcf_operations_ha_mode_chosen' }
     return ($model -like 'Simple*') -and ($Key -match '_nsxt_mgr[bc]$|^ip_ops_(vip|nodeb|nodec)$')
 }
 
@@ -606,17 +639,19 @@ foreach ($id in $custom.Unknown) { $warnings.Add("The correction for rule $id is
 $Script:Resolved = @{}
 Open-Workbook $WorkbookPath
 try {
-    if (-not $Script:SheetFiles.ContainsKey($AclSheet)) { throw "The workbook has no '$AclSheet' sheet. Is this the VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook?" }
-    Read-AclSheet
+    if (-not $Script:Names.ContainsKey('mgmt_stretched_cluster_result')) { throw "The visible sheets have no cell with the name mgmt_stretched_cluster_result. Is this the VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook, with its input sheets visible?" }
+    if (-not (Get-Name 'mgmt_stretched_cluster_result')) { throw 'The workbook has no calculated values. Open the workbook in Excel, save it and try again.' }
     $Script:VcfaRuntimeCell = Find-NotedCell 'Deploy Management Domain' 'VCF services runtime for VCF Automation'
-    if ((Get-Acl 'products_sddc_manager') -ne 'Included') { throw "The '$AclSheet' sheet has no calculated values. Open the workbook in Excel, save it and try again." }
 
-    $option = Get-Name 'vcf_granular_option_chosen'
+    $Script:Unread = New-Object System.Collections.Generic.HashSet[string]     # choices that are not on a visible sheet
+    $Script:NotFound = New-Object System.Collections.Generic.HashSet[string]   # input cells that are not on a visible sheet
+    $option = Get-Choice 'vcf_granular_option_chosen'
     if ((Get-Name 'mgmt_domain_deployment_type_chosen') -notlike '*Cloud Foundation*') { throw 'Only workbooks for VMware Cloud Foundation are supported.' }
     $Script:UsesInstaller = $option -match '^Deploy (a new VCF fleet|a VCF Instance|deferred components)'
-    $Script:HasWorkload = (Get-Name 'wld_domain_result') -eq 'Included'
-    $Script:Deferred = (Get-Name 'mgmt_domain_ops_automation_later_chosen') -eq 'Selected'
-    $Script:Stretched = @{ mgmt = (Get-Name 'mgmt_stretched_cluster_result') -eq 'Included'; wld = $Script:HasWorkload -and (Get-Name 'wld_stretched_cluster_result') -eq 'Included' }
+    $Script:HasWorkload = (Get-Choice 'wld_domain_result') -eq 'Included'
+    $Script:Deferred = (Get-Choice 'mgmt_domain_ops_automation_later_chosen') -eq 'Selected'
+    $Script:AutomationLater = (Get-Choice 'mgmt_domain_vcf_automation_later_chosen') -eq 'Selected'
+    $Script:Stretched = @{ mgmt = (Get-Name 'mgmt_stretched_cluster_result') -eq 'Included'; wld = $Script:HasWorkload -and (Get-Choice 'wld_stretched_cluster_result') -eq 'Included' }
     $Script:Products = Get-ProductChoices $productKeys
 
     # One entry per rule, domain, protocol and port
@@ -675,8 +710,17 @@ try {
         } | Sort-Object @{ Expression = 'Complete' }, @{ Expression = { $_.Type -ne 'workbook' } }, Name, Domain)
 
     # Choices that deserve a second look
+    $moreClusters = (Get-Choice 'cluster_result') -eq 'Included'
+    $moreRacks = $Script:HasWorkload -and (Get-Choice 'wld_multi_rack_count_result') -eq 'Included'
+    $dualStack = (Get-Choice 'mgmt_dual_stack_networking_chosen') -eq 'Selected'
+    $domainName = Get-Input 'input_mgmt_sddc_domain'
+    $version = Get-Input 'vcf_version_chosen'
+    $unknown = @($productKeys | Where-Object { -not $Script:Products[$_].Known -and $Script:Rules.workbook.productKeys.$_.usedInConditions })
+    if ($unknown.Count) { $warnings.Add("The visible sheets do not say whether these products are deployed, so their rules are left out: $($unknown -join ', '). Add the ones you deploy with -IncludeProduct.") }
+    if ($Script:Unread.Count) { $warnings.Add("Choices that are not on a visible sheet of this workbook, and count as not chosen: $(@($Script:Unread | Sort-Object) -join ', '). Check the rules that depend on them.") }
+    if ($Script:NotFound.Count) { $warnings.Add("$($Script:NotFound.Count) input cell(s) are not on a visible sheet of this workbook, which can be another version than 9.1.1 / 9.1.2. Their values are not in this overview: $(@($Script:NotFound | Sort-Object) -join ', ').") }
     foreach ($key in $productKeys) {
-        if ($Script:Products[$key].Shared -or $key -in $ExcludeProduct) { continue }
+        if (-not $Script:Products[$key].Known -or $Script:Products[$key].Shared -or $key -in $ExcludeProduct) { continue }
         foreach ($p in $Script:Rules.endpoints.PSObject.Properties) {
             $e = $p.Value
             if ($e.type -ne 'workbook' -or $e.product -ne $key) { continue }
@@ -684,13 +728,11 @@ try {
             if ($filled.Count) { $warnings.Add("$key is Excluded, but the workbook has an address for it ($(Get-KeyCell $filled[0])). Use -IncludeProduct $key if it is deployed."); break }
         }
     }
-    if ((Get-Name 'cluster_result') -eq 'Included') { $warnings.Add("The workbook adds a cluster ('Deploy Cluster'). Its hosts and networks are not in this overview.") }
-    if ((Get-Name 'wld_multirack_result') -eq 'Included') { $warnings.Add('The workload domain has several racks. Only the networks of the first rack are in this overview.') }
-    if ((Get-Name 'mgmt_dual_stack_networking_chosen') -eq 'Selected') { $warnings.Add('Dual stack is selected. This overview has only the IPv4 addresses.') }
+    if ($moreClusters) { $warnings.Add("The workbook adds a cluster ('Deploy Cluster'). Its hosts and networks are not in this overview.") }
+    if ($moreRacks) { $warnings.Add('The workload domain has several racks. Only the networks of the first rack are in this overview.') }
+    if ($dualStack) { $warnings.Add('Dual stack is selected. This overview has only the IPv4 addresses.') }
     $missing = @($endpoints | Where-Object { $_.Address -match 'MISSING:' })
     if ($missing.Count) { $warnings.Add("$($missing.Count) endpoint(s) miss an address that belongs in the workbook. See MISSING on the Endpoints sheet.") }
-    $domainName = Get-Name 'input_mgmt_sddc_domain'
-    $version = Get-Name 'vcf_version_chosen'
 }
 finally { $Script:Zip.Dispose() }
 
@@ -723,6 +765,7 @@ foreach ($e in $endpoints) { $endpointRows.Add(@($e.Name, $domainText[$e.Domain]
 $count = @{}; foreach ($s in 'Required', 'Check', 'Decide') { $count[$s] = @($rows | Where-Object { $_.Status -eq $s }).Count }
 $incomplete = @($rows | Where-Object { $_.Addresses -ne 'Complete' }).Count
 $yesNo = { param($v) if ($v) { 'Yes' } else { 'No' } }
+$choice = { param($v) if ($null -eq $v) { 'Unknown' } else { & $yesNo $v } }
 $h = { param($text) , @(@{ Text = $text; Style = 4 }) }
 $summary = New-Object System.Collections.Generic.List[object]
 $summary.Add(@(@{ Text = "Firewall rules for VCF $($Script:Rules.vcfVersion)"; Style = 3 }))
@@ -746,11 +789,11 @@ $summary.Add((& $h 'Warnings'))
 if ($warnings.Count) { foreach ($w in $warnings) { $summary.Add(@($w)) } } else { $summary.Add(@('None')) }
 $summary.Add(@())
 $summary.Add((& $h 'Products'))
-$summary.Add(@('Product', 'Management', 'Workload', 'ACL sheet', 'Based on' | ForEach-Object { @{ Text = $_; Style = 2 } }))
+$summary.Add(@('Product', 'Management', 'Workload', '', 'Based on' | ForEach-Object { @{ Text = $_; Style = 2 } }))
 foreach ($key in $productKeys) {
     if (-not $Script:Rules.workbook.productKeys.$key.usedInConditions) { continue }
     $p = $Script:Products[$key]
-    $summary.Add(@($key, (& $yesNo $p.Mgmt), (& $yesNo $p.Wld), "$($p.Acl)", $p.Basis | ForEach-Object { @{ Text = $_; Style = 1 } }))
+    $summary.Add(@($key, (& $choice $p.Mgmt), (& $choice $p.Wld), '', $p.Basis | ForEach-Object { @{ Text = $_; Style = $(if ($p.Known) { 1 } else { 7 }) } }))
 }
 $summary.Add(@())
 $summary.Add((& $h 'How to read this overview'))

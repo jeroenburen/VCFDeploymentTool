@@ -421,7 +421,7 @@ D30|flt_def_vcf_skip_vcfa_chosen
 function New-TestWorkbook {
     # -Changes overrides cells, for example @{ 'Deploy Management Domain' = @{ L70 = 'other' } }; '' empties a cell.
     # -NoNames leaves out the cell names. -MoveRows and -MoveColumns move everything down and to the right, with the names.
-    param([Parameter(Mandatory)][string]$Path, [hashtable]$Changes = @{}, [switch]$NoNames, [int]$MoveRows, [int]$MoveColumns)
+    param([Parameter(Mandatory)][string]$Path, [hashtable]$Changes = @{}, [switch]$NoNames, [int]$MoveRows, [int]$MoveColumns, [hashtable]$States = @{})
 
     $columns = @{
         'Deploy Management Domain'      = 'J', 'K', 'L', 'M'
@@ -452,12 +452,13 @@ function New-TestWorkbook {
         if ($NoNames) { continue }
         foreach ($line in ($TestNames[$name] -split '\r?\n')) { $ref, $cellName = $line.Split('|'); $names[$cellName] = "'$name'!" + ((& $move $ref) -replace '^([A-Z]+)', '$$$1$$') }
     }
-    Write-TestWorkbook -Path $Path -Sheets $moved -Names $names
+    Write-TestWorkbook -Path $Path -Sheets $moved -Names $names -States $States
 }
 
 function Write-TestWorkbook {
     # Writes sheets, as ordered hashtables of cell and text, to an .xlsx. -Names are defined names: name = 'Sheet'!$A$1.
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Sheets, [hashtable]$Names = @{})
+    # -States hides sheets: @{ Sheet = 'hidden' } or 'veryHidden'.
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Sheets, [hashtable]$Names = @{}, [hashtable]$States = @{})
 
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -468,7 +469,7 @@ function Write-TestWorkbook {
     $n = 0
     foreach ($name in $sheets.Keys) {
         $n++
-        $sheetXml += '<sheet name="{0}" sheetId="{1}" r:id="rId{1}"/>' -f (& $escape $name), $n
+        $sheetXml += '<sheet name="{0}" sheetId="{1}"{2} r:id="rId{1}"/>' -f (& $escape $name), $n, $(if ($States[$name]) { ' state="{0}"' -f $States[$name] })
         $relXml += '<Relationship Id="rId{0}" Type="{1}/worksheet" Target="worksheets/sheet{0}.xml"/>' -f $n, $rel
         $rows = ''
         foreach ($g in ($sheets[$name].Keys | Group-Object { [int]($_ -replace '\D', '') } | Sort-Object { [int]$_.Name })) {

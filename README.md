@@ -42,7 +42,9 @@ Get-Help .\New-VcfDeploymentSpec.ps1 -Full
 
 The scripts use the cell names of the 9.1.1 / 9.1.2 workbook. When a cell name is not in your workbook, `New-VcfDeploymentSpec.ps1` looks for the section and label instead. The report then has a warning, `Cell names`, with the cells it used. Check those values.
 
-A value that is found neither by name nor by label is `MISSING`, or keeps its default when it is optional. The firewall overview has no such report, so check it more carefully with another workbook version.
+A value that is found neither by name nor by label is `MISSING`, or keeps its default when it is optional. The warning `Cells not found` lists all of them.
+
+The firewall overview uses only the cell names. It warns about every name it cannot find, for choices and for other values.
 
 ## Tasks
 
@@ -111,14 +113,14 @@ Each rule has a status:
 
 An address that belongs in the workbook but is empty is written as `MISSING`. An address that is not a workbook value, such as a management workstation, is written as `TO FILL IN`.
 
-The workbook's hidden sheet 'VCF ACL Summary' has a few formulas that do not match the rest of the workbook. The script corrects these and shows the reason under Products on the Summary sheet:
+The scripts do not read hidden sheets. The visible sheets do not say whether these products are deployed, so the Summary sheet shows them as `Unknown` and their rules are left out:
 
-- VCF Automation is marked as excluded when it is deployed at bring-up.
-- Supervisor (VKS) is marked as included when it is not deployed.
-- The Identity Broker counts only when VCF authentication is set up, although it is deployed at bring-up.
-- Subnets are calculated as if every network is a /24. The script uses the gateway cell instead.
+- vDefend: `products_vdefend`
+- Live Recovery: `products_live_recovery`
+- Data Services Manager: `products_dsm`
+- Private AI: `products_private_ai`
 
-Products that the workbook only has on that hidden sheet, such as Data Services Manager and vDefend, are left out unless you add them with `-IncludeProduct products_dsm, products_vdefend`.
+Add the ones you deploy, for example `-IncludeProduct products_dsm, products_vdefend`.
 
 Additional racks, additional clusters and disaster recovery sites are not covered. Review the overview before you use it for a firewall request.
 

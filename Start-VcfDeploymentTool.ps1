@@ -74,7 +74,7 @@ $Tasks = @(@(
             $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
             $folder = Read-Path 'Output folder' '.\vcf-specs'
             if ($folder -ne '.\vcf-specs') { $parameters.OutputFolder = $folder }
-            $products = @((Read-Answer 'Extra products, for example products_dsm, products_vdefend (Enter = as in the workbook)') -split '[,\s]+' | Where-Object { $_ })
+            $products = @((Read-Answer 'Products that the workbook does not mention, if you deploy them: products_dsm, products_live_recovery, products_private_ai, products_vdefend (Enter = none)') -split '[,\s]+' | Where-Object { $_ })
             if ($products) { $parameters.IncludeProduct = $products }
             $parameters
         }
