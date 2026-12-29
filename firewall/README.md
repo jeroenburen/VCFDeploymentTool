@@ -16,7 +16,13 @@ Copy `custom-firewall-rules.example.json` to `custom-firewall-rules.json` and ch
 | `rules` | Your own rules: `source`, `destination`, `ports` and `protocols`, and optionally `purpose`, `condition` and `note`. Without a `condition` the rule always applies |
 | `corrections` | Changes to a rule from the port list, by `id`: the new value of a field, or `"exclude": true` to leave the rule out. `reason` is for yourself |
 
-The ids are in the column Change Request of the overview. The update names the corrections of rules that Broadcom changed or removed.
+The overview does not show the ids. Find them in the port list, or in the output of the script:
+
+```powershell
+(.\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx).Rules | Format-List Source, Destination, Port, RuleIds
+```
+
+The update names the corrections of rules that Broadcom changed or removed.
 
 ## Rules that Broadcom's list lacks
 

@@ -344,6 +344,7 @@ Describe 'The Excel file' {
         @($rules.worksheet.sheetData.row).Count | Should -Be ($result.Rules.Count + 1)
         $rules.DocumentElement.InnerText | Should -BeLike '*192.0.2.11 <&>*'
         $rules.DocumentElement.InnerText | Should -BeLike '*ProductChange Request*'
+        foreach ($id in ($result.Rules.RuleIds -split "`n" | Select-Object -First 20)) { $rules.DocumentElement.InnerText | Should -Not -BeLike "*$id*" }
         foreach ($n in 1, 3, 4) { { [xml](Read-Entry $result.File "xl/worksheets/sheet$n.xml") } | Should -Not -Throw }
     }
 }
