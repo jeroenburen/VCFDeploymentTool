@@ -158,6 +158,9 @@ Put your own rules, corrections and addresses in `firewall\custom-firewall-rules
 ```powershell
 Install-Module Posh-SSH -Scope CurrentUser
 
+# Explains the test and asks for the hosts
+.\Test-VcfFirewallPorts.ps1
+
 # Read the hosts and show the plan; nothing is sent
 .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -PlanOnly
 
@@ -187,6 +190,8 @@ Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the 
 | Check | The packet arrived, but the expected answer did not; or large packets do not get through |
 | Unknown | The test cannot tell, for example because the ESX firewall of the source does not allow the port. The report says why |
 | Not tested | A host could not be reached or has no suitable vmkernel port |
+
+The screen shows the result per pair of hosts: green is open, red is blocked, yellow needs a look. The last line is green only when everything could be tested and is open.
 
 The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. The `.log` file with the same name has the output of the hosts, for when a result looks wrong. With a workbook, the rule numbers are those of its firewall overview.
 

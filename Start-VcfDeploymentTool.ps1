@@ -8,7 +8,7 @@
       VCF JSON files      New-VcfDeploymentSpec.ps1 -Menu
       Firewall overview   New-VcfFirewallOverview.ps1
       Firewall rules      Update-VcfFirewallRules.ps1
-      Firewall port test  Test-VcfFirewallPorts.ps1
+      Firewall port test  Test-VcfFirewallPorts.ps1, which asks its own questions
 
     After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -17,9 +17,10 @@
     .\Start-VcfDeploymentTool.ps1
 
 .NOTES
-    Version 1.2
+    Version 1.3
 
     Change history:
+      1.3  The firewall port test asks its own questions.
       1.2  Firewall port test.
       1.1  Tab completes paths.
       1.0  First version.
@@ -28,36 +29,7 @@
 param()
 
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Read-Path.ps1')
-
-function Read-Answer([string]$Question, [string]$Default) {
-    $answer = Read-Host $(if ($Default) { "$Question [$Default]" } else { $Question })
-    if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
-    return $answer.Trim()
-}
-
-function Read-ExistingFile([string]$Question, [string]$Default, [string]$Extension) {
-    # Asks until the file exists.
-    while ($true) {
-        $path = Read-Path $Question $Default $Extension
-        if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
-        Write-Host "  Not found: $path" -ForegroundColor Red
-    }
-}
-
-function Read-Workbook {
-    # Suggests the newest workbook in the current folder.
-    $newest = Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    return Read-ExistingFile 'Workbook (.xlsx)' $newest.Name '.xlsx'
-}
-
-function Format-CommandLine([string]$Script, $Parameters) {
-    $line = ".\$Script"
-    foreach ($name in $Parameters.Keys) {
-        $line += " -$name"
-        if ($Parameters[$name] -isnot [bool]) { $line += ' ' + (@($Parameters[$name] | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', ') }
-    }
-    return $line
-}
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Read-Answer.ps1')
 
 # The menu, in this order. A task whose script is not in this folder is left out. To add a task, add an entry:
 #   Script   the script to start, in the same folder as this one
@@ -100,27 +72,8 @@ $Tasks = @(@(
     }
     @{
         Name = 'Firewall port test'; Description = 'test the vSAN and witness rules between the ESX hosts'
-        Script = 'Test-VcfFirewallPorts.ps1'
-        Input = {
-            $parameters = [ordered]@{}
-            $list = { param($text) @($text -split '[,\s]+' | Where-Object { $_ }) }
-            if ((Read-Answer 'Do you have a planning workbook for this environment? (y/n)' 'y') -notmatch '^n') {
-                $parameters.WorkbookPath = Read-Workbook
-                do { $domain = Read-Answer 'Domain: Mgmt or Wld' 'Mgmt' } until ($domain -in 'Mgmt', 'Wld')
-                if ($domain -ne 'Mgmt') { $parameters.Domain = $domain }
-                $hosts = @(& $list (Read-Answer 'Management addresses of the ESX hosts (Enter = from the workbook)'))
-                if ($hosts) { $parameters.EsxHost = $hosts }
-            }
-            else {
-                do { $hosts = @(& $list (Read-Answer 'Management addresses of the ESX hosts, with commas in between')) } until ($hosts)
-                $parameters.EsxHost = $hosts
-                $witness = Read-Answer 'Management address of the vSAN witness (Enter = none)'
-                if ($witness) { $parameters.WitnessHost = $witness }
-            }
-            if ((Read-Answer 'Also test between hosts in the same subnet? (y/n)' 'n') -match '^y') { $parameters.IncludeSameSubnet = $true }
-            if ((Read-Answer 'Only show the plan, without sending anything? (y/n)' 'y') -notmatch '^n') { $parameters.PlanOnly = $true }
-            $parameters
-        }
+        Script = 'Test-VcfFirewallPorts.ps1'; Guided = $true
+        Input = { [ordered]@{} }
     }
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $PSScriptRoot $_.Script) })
 

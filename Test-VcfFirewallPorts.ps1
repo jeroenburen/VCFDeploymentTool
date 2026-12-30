@@ -6,7 +6,7 @@
     Tests the vSAN rules of the port list (firewall\vcf-9.1-firewall-rules.json) between the real hosts, over SSH.
     With a Planning and Preparation Workbook the hosts come from the workbook and the rule numbers are those of
     New-VcfFirewallOverview.ps1. Without a workbook you give the hosts with -EsxHost and -WitnessHost.
-
+    Started without a workbook and hosts, the script explains what it does and asks for them.
 
       1. Inspect  Reads the vmkernel ports, routes, connections and ESX firewall of every host.
       2. Plan     Shows which host tests which address and port, from which vmkernel port. Stops here with -PlanOnly.
@@ -58,7 +58,7 @@
     Only inspects the hosts and shows the plan. No captures and no test packets.
 
 .PARAMETER Force
-    Does not ask for confirmation or for another password.
+    Does not ask for confirmation, for another password or for missing input.
 
 .PARAMETER AcceptHostKey
     Accepts the SSH key of a host that Posh-SSH does not know yet. Without it Posh-SSH asks for every new host.
@@ -77,6 +77,11 @@
     Your own rules and corrections. See New-VcfFirewallOverview.ps1.
 
 .EXAMPLE
+    .\Test-VcfFirewallPorts.ps1
+
+    Explains the test and asks for the input.
+
+.EXAMPLE
     .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -PlanOnly
 
 .EXAMPLE
@@ -93,8 +98,9 @@
     Tries the script on a cluster in one subnet, without a witness.
 
 .NOTES
-    Version 1.3
+    Version 1.4
 
+    1.4  Explains itself and asks for the input when it is started without hosts and workbook. Results in color.
     1.3  Does not use the command tr on the hosts, because its output is empty on ESX 9.0.2. Logs all error output.
     1.2  Also tests ports that the ESX firewall of the destination does not allow, with a capture in front of that firewall.
     1.1  TCP is judged by the captured answer instead of the text of nc. Writes a log. Reports data that a host did not give.
@@ -118,10 +124,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.3'
+$ScriptVersion = '1.4'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
-. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
+foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 
 #region ---------- Addresses ----------
@@ -449,8 +455,98 @@ function Resolve-Test($Test) {
 }
 #endregion
 
+#region ---------- Screen ----------
+function Read-TestInput($Bound) {
+    # Asks for what is not given as a parameter. Returns the parameters to add.
+    $answers = [ordered]@{}
+    $ask = { param($Explanation, $Question, $Default) Write-Host ''; foreach ($line in $Explanation) { Write-Host "  $line" -ForegroundColor Gray }; Read-Answer $Question $Default }
+
+    $default = if (@(Get-ChildItem -Path . -Filter '*.xlsx' -File -ErrorAction SilentlyContinue).Count) { 'y' } else { 'n' }
+    if ((& $ask @('A filled-in Planning and Preparation Workbook is optional. With it, the script finds the hosts itself', 'and checks whether vSAN uses the planned addresses.') 'Use a workbook? (y/n)' $default) -match '^y') {
+        $answers.WorkbookPath = Read-Workbook
+        if (-not $Bound.ContainsKey('Domain')) {
+            do { $domain = & $ask 'Mgmt is the management domain, Wld the workload domain.' 'Domain: Mgmt or Wld' 'Mgmt' } until ($domain -in 'Mgmt', 'Wld')
+            if ($domain -ne 'Mgmt') { $answers.Domain = $domain }
+        }
+        $hosts = @((& $ask 'Enter takes all hosts of the domain from the workbook. You can also name only the hosts to test.' 'ESX hosts, with commas in between (Enter = from the workbook)') -split '[,\s]+' | Where-Object { $_ })
+        if ($hosts) { $answers.EsxHost = $hosts }
+    }
+    else {
+        while ($true) {
+            $hosts = @((& $ask @('The management addresses (vmk0) of the hosts, because the script logs in there. It finds the vSAN', 'addresses itself. For a stretched cluster, give at least one host in each availability zone.') 'ESX hosts, with commas in between') -split '[,\s]+' | Where-Object { $_ } | Select-Object -Unique)
+            $witness = if ($Bound.ContainsKey('WitnessHost')) { $Bound.WitnessHost } else { & $ask 'The management address of the vSAN witness. Only a stretched or two-node cluster has one.' 'Witness (Enter = none)' }
+            if ($hosts.Count + [int][bool]$witness -ge 2 -and $hosts.Count) { break }
+            Write-Host '  The test needs two hosts, or one host and the witness.' -ForegroundColor Red
+        }
+        $answers.EsxHost = $hosts
+        if ($witness) { $answers.WitnessHost = $witness }
+    }
+    if (-not $Bound.ContainsKey('IncludeSameSubnet') -and (& $ask @('Traffic between hosts in the same subnet does not pass the external firewall, so it is normally left out.', 'Choose y to try the script on a cluster in one subnet.') 'Also test within a subnet? (y/n)' 'n') -match '^y') { $answers.IncludeSameSubnet = $true }
+    return $answers
+}
+
+function Write-TestResult($Tests, $ServiceText, [bool]$Complete) {
+    # The results per pair of hosts, and one line that says it all. Green only when everything is tested and open.
+    $color = @{ Open = 'Green'; Blocked = 'Red'; Check = 'Yellow'; Unknown = 'Yellow' }
+    $label = { param($Port) "$(if ($Port.Node.Name -match '^[\d.]+$') { $Port.Node.Name } else { $Port.Node.Name.Split('.')[0] }) ($($Port.Address))" }
+    $groups = foreach ($group in ($Tests | Group-Object { "$($_.From.Address)|$($_.To.Address)" })) {
+        $worst = 'Blocked', 'Check', 'Unknown', 'Open' | Where-Object { $group.Group.Result -contains $_ } | Select-Object -First 1
+        [pscustomobject]@{ Tests = $group.Group; Worst = $worst; Text = "$(& $label $group.Group[0].From) -> $(& $label $group.Group[0].To)" }
+    }
+    $good = @($groups | Where-Object { $_.Worst -eq 'Open' }); $bad = @($groups | Where-Object { $_.Worst -ne 'Open' })
+
+    Write-Host ''
+    Write-Host 'Results' -ForegroundColor Cyan
+    foreach ($g in ($good | Select-Object -First 20)) {
+        Write-Host '  OPEN     ' -ForegroundColor Green -NoNewline; Write-Host "$($g.Text)  all $($g.Tests.Count) tests"
+    }
+    if ($good.Count -gt 20) { Write-Host '  OPEN     ' -ForegroundColor Green -NoNewline; Write-Host "$($good.Count - 20) more pairs of hosts, all tests" }
+    foreach ($g in $bad) {
+        Write-Host ('  {0,-9}' -f $g.Worst.ToUpperInvariant()) -ForegroundColor $color[$g.Worst] -NoNewline
+        Write-Host "$($g.Text)  $(@($g.Tests | Where-Object { $_.Result -eq 'Open' }).Count) of $($g.Tests.Count) tests open"
+        foreach ($t in ($g.Tests | Where-Object { $_.Result -ne 'Open' })) {
+            Write-Host ('             {0,-8} {1,-10} ' -f $t.Result, (& $ServiceText $t)) -ForegroundColor $color[$t.Result] -NoNewline
+            Write-Host "$($t.Purpose)$(if ($t.RuleStatus -ne 'Required') { " (rule status: $($t.RuleStatus))" })"
+            if ($t.Result -ne 'Blocked') { Write-Host "                      $($t.Evidence)" -ForegroundColor DarkGray }
+        }
+    }
+
+    $number = @{}; foreach ($name in $color.Keys) { $number[$name] = @($Tests | Where-Object { $_.Result -eq $name }).Count }
+    Write-Host ''
+    foreach ($name in 'Open', 'Blocked', 'Check', 'Unknown') { Write-Host "  $name $($number[$name])  " -ForegroundColor $(if ($number[$name]) { $color[$name] } else { 'DarkGray' }) -NoNewline }
+    Write-Host ''
+    if ($number.Blocked) { Write-Host "  $($number.Blocked) of $($Tests.Count) tests are blocked. The sheet Blocked in the report is for the firewall team." -ForegroundColor Red }
+    elseif ($number.Check + $number.Unknown) { Write-Host "  Nothing is found blocked, but $($number.Check + $number.Unknown) of $($Tests.Count) tests need a look. See the reasons above." -ForegroundColor Yellow }
+    elseif (-not $Complete) { Write-Host '  Everything that was tested is open, but not everything could be tested. See the warnings.' -ForegroundColor Yellow }
+    else { Write-Host "  All OK: all $($Tests.Count) tests are open." -ForegroundColor Green }
+}
+#endregion
+
 #region ---------- Main ----------
+$askInput = -not $WorkbookPath -and -not $EsxHost -and -not $Force
+if ($askInput) {
+    Write-Host ''
+    Write-Host "Firewall port test $ScriptVersion" -ForegroundColor Cyan
+    Write-Host '  Tests whether the firewall lets the vSAN traffic through between your ESX hosts and the vSAN witness.'
+    Write-Host '  The script logs in to the hosts with SSH, sends test packets and checks whether they arrive at the other side.'
+    Write-Host '  Nothing has to listen on a port. Every direction is tested separately.'
+    Write-Host ''
+    Write-Host '  You need   SSH enabled on the hosts and the witness, and an account for it (usually root).'
+    Write-Host '  Safe       It changes no settings. It first shows a plan, and sends nothing until you agree.'
+    Write-Host '  Result     Colored results on screen and an Excel report with a list for the firewall team.'
+    Write-Host '  Help       Get-Help .\Test-VcfFirewallPorts.ps1 -Detailed shows all parameters.'
+}
 if (-not (Get-Command New-SSHSession -ErrorAction SilentlyContinue)) { throw 'This script needs the module Posh-SSH. Install it with: Install-Module Posh-SSH -Scope CurrentUser' }
+if ($askInput) {
+    $answers = Read-TestInput $PSBoundParameters
+    $line = [ordered]@{}
+    foreach ($name in $PSBoundParameters.Keys) { if ($name -notlike '*Credential' -and -not $answers.Contains($name)) { $line[$name] = $PSBoundParameters[$name] } }
+    foreach ($name in $answers.Keys) { $line[$name] = $answers[$name]; Set-Variable -Name $name -Value $answers[$name] }
+    Write-Host ''
+    Write-Host 'Command line for next time:' -ForegroundColor Cyan
+    Write-Host "  $(Format-CommandLine 'Test-VcfFirewallPorts.ps1' $line)"
+    Write-Host ''
+}
 $warnings = New-Object System.Collections.Generic.List[string]
 $nodes = New-Object System.Collections.Generic.List[object]
 $Script:Log = New-Object System.Collections.Generic.List[string]
@@ -535,7 +631,7 @@ try {
         catch { $node.Problem = "No SSH connection: $($_.Exception.Message)" }
         if (-not $node.Connection) {
             if (-not $node.Problem) { $node.Problem = 'No SSH connection.' }
-            $warnings.Add("$address`: $($node.Problem)"); Write-Host "  $address  $($node.Problem)" -ForegroundColor Red
+            $warnings.Add("$address`: $($node.Problem)"); Write-Host "  FAILED  $address  $($node.Problem)" -ForegroundColor Red
             continue
         }
         $output = @{}
@@ -548,7 +644,7 @@ try {
         Read-EsxHost $node $output
         if (-not @(Get-TrafficPort $node 'vsan').Count) { $node.Problem = 'No vmkernel port with vSAN traffic.'; $warnings.Add("$($node.Name): no vmkernel port with an IPv4 address carries vSAN traffic, so its vSAN rules are not tested.") }
         if (-not $node.Firewall.Readable) { $warnings.Add("$($node.Name): the settings of the ESX firewall could not be read. A packet that does not arrive then gives Unknown, not Blocked.") }
-        foreach ($port in ($node.Ports | Where-Object { $_.Types.Count })) { Write-Host ('  {0}  {1}  {2}  {3}  MTU {4}' -f $node.Name, $port.Name, $port.Address, ($port.Types -join ', '), $port.Mtu) }
+        foreach ($port in ($node.Ports | Where-Object { $_.Types.Count })) { Write-Host '  OK  ' -ForegroundColor Green -NoNewline; Write-Host ('{0}  {1}  {2}  {3}  MTU {4}' -f $node.Name, $port.Name, $port.Address, ($port.Types -join ', '), $port.Mtu) }
         if ($isWitness -and @($node.Ports | Where-Object { $_.Types -contains 'witness' }).Count) { $warnings.Add("$($node.Name): the witness has a vmkernel port with the type 'witness'. That type belongs on the hosts of the cluster; the witness needs 'vsan'.") }
     }
 
@@ -600,7 +696,7 @@ try {
 
     Write-Host ''
     Write-Host 'Plan' -ForegroundColor Cyan
-    foreach ($group in $pairs) { $t = $group.Group[0]; Write-Host "  $($t.From.Node.Name) $($t.From.Name) $($t.From.Address) -> $($t.To.Node.Name) $($t.To.Name) $($t.To.Address): $(@($group.Group | ForEach-Object { & $serviceText $_ }) -join ', ')" }
+    foreach ($group in $pairs) { $t = $group.Group[0]; Write-Host "  $($t.From.Node.Name) $($t.From.Name) $($t.From.Address) -> $($t.To.Node.Name) $($t.To.Name) $($t.To.Address)"; Write-Host "      $(@($group.Group | ForEach-Object { & $serviceText $_ }) -join ', ')" -ForegroundColor DarkGray }
     if ($skipped.Count) { Write-Host "  $($skipped.Count) pairs of addresses in one subnet are left out." }
     foreach ($w in $warnings) { Write-Host "  [WARN] $w" -ForegroundColor Yellow }
     $rounds = 1 + ($pairs | Group-Object { $_.Name.Split('|')[0] } | Measure-Object Count -Maximum).Maximum
@@ -608,8 +704,8 @@ try {
 
     $run = $tests.Count -gt 0 -and -not $PlanOnly
     if (-not $tests.Count) { Write-Host "  There is nothing to test between these hosts.$(if ($skipped.Count) { ' Use -IncludeSameSubnet to test within a subnet.' })" -ForegroundColor Yellow }
-    elseif ($run -and -not $Force) { $run = (Read-Host 'Capture traffic and send the test packets? (y/N)') -match '^\s*(y|yes)\s*$' }
-    if (-not $run) { return [pscustomobject]@{ File = $null; Log = $logFile; Tests = $tests.ToArray(); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() } }
+    elseif ($run -and -not $Force) { $run = (Read-Host 'This is the plan. Capture traffic and send the test packets? (y/N)') -match '^\s*(y|yes)\s*$' }
+    if (-not $run) { Write-Host "  Nothing is sent. Log: $logFile"; return [pscustomobject]@{ File = $null; Log = $logFile; Tests = $tests.ToArray(); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() } }
 
     Write-Host ''
     Write-Host "Listening to normal traffic for $ListenSeconds seconds" -ForegroundColor Cyan
@@ -635,7 +731,7 @@ try {
 }
 finally {
     foreach ($node in $nodes) { if ($node.Connection) { try { [void](Remove-SSHSession -SSHSession $node.Connection) } catch { Write-Verbose "Closing SSH: $($_.Exception.Message)" } } }
-    if ($Script:Log.Count) { [IO.File]::WriteAllLines($logFile, $Script:Log.ToArray()); Write-Host "  Log: $logFile" }
+    if ($Script:Log.Count) { [IO.File]::WriteAllLines($logFile, $Script:Log.ToArray()) }
 }
 #endregion
 
@@ -707,9 +803,10 @@ Write-Xlsx $file @(
     @{ Name = 'Hosts'; HeaderRow = $true; Rows = $hostRows; Widths = 34, 18, 12, 12, 8, 16, 16, 8, 18, 60 }
 )
 
+Write-TestResult $sorted $serviceText (-not $warnings.Count -and -not @($ruleResults | Where-Object { $_.Result -eq 'Not tested' }).Count)
+foreach ($w in $warnings) { Write-Host "  [WARN] $w" -ForegroundColor Yellow }
 Write-Host ''
-Write-Host "  $($count.Open) open, $($count.Blocked) blocked, $($count.Check) to check, $($count.Unknown) unknown."
-foreach ($t in ($sorted | Where-Object { $_.Result -eq 'Blocked' })) { Write-Host "  BLOCKED  $($t.From.Address) -> $($t.To.Address)  $(& $serviceText $t)" -ForegroundColor Red }
-Write-Host "  $file"
+Write-Host "  Report  $file"
+Write-Host "  Log     $logFile"
 [pscustomobject]@{ File = $file; Log = $logFile; Tests = $sorted; Rules = @($ruleResults); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() }
 #endregion

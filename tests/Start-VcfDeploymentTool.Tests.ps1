@@ -28,6 +28,7 @@ Describe 'Start menu' {
         # Read-Host instead of single keys, also when the tests run in a real console
         Set-Content (Join-Path (Join-Path $Fake 'lib') 'Read-Path.ps1') ((Get-Content (Join-Path (Join-Path $Root 'lib') 'Read-Path.ps1') -Raw) + "`nfunction Test-KeyInput { `$false }")
         $record = '$PSBoundParameters.Script = $MyInvocation.MyCommand.Name; Add-Content "$PSScriptRoot/calls.json" ($PSBoundParameters | ConvertTo-Json -Compress); "RESULT OBJECT"'
+        Copy-Item (Join-Path (Join-Path $Root 'lib') 'Read-Answer.ps1') (Join-Path $Fake 'lib')
         Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
         Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct)`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
         Set-Content (Join-Path $Fake 'Update-VcfFirewallRules.ps1') "param([string]`$InputPath, [string]`$SavePath, [switch]`$WhatIf)`n`$PSBoundParameters.WhatIf = [bool]`$WhatIf`n$record"
@@ -56,22 +57,11 @@ Describe 'Start menu' {
             [void](Invoke-StartMenu '1', '2', '', '', '', 'q')
             (Get-Call).Script | Should -Be @('New-VcfDeploymentSpec.ps1', 'New-VcfFirewallOverview.ps1')
         }
-        It 'starts the port test with only the plan, unless you choose otherwise' {
-            [void](Invoke-StartMenu '4', '', '', '', '', '', '', '4', 'y', '', 'Wld', '10.0.0.1, 10.0.0.2', '', 'n', 'q')
-            $calls = @(Get-Call)
-            $calls[0].PlanOnly | Should -BeTrue
-            $calls[0].PSObject.Properties.Name | Should -Not -Contain 'Domain'
-            $calls[1].PlanOnly | Should -BeFalse
-            $calls[1].Domain | Should -Be 'Wld'
-            $calls[1].EsxHost | Should -Be @('10.0.0.1', '10.0.0.2')
-        }
-        It 'starts the port test without a workbook' {
-            [void](Invoke-StartMenu '4', 'n', '', '10.0.0.1, 10.0.0.2', '10.0.1.1', 'y', '', 'q')
+        It 'leaves the questions of the port test to that script' {
+            Invoke-StartMenu '4', 'q' | Should -Not -Match 'Command line for next time'
             $call = Get-Call
-            $call.PSObject.Properties.Name | Should -Not -Contain 'WorkbookPath'
-            $call.EsxHost | Should -Be @('10.0.0.1', '10.0.0.2')
-            $call.WitnessHost | Should -Be '10.0.1.1'
-            $call.IncludeSameSubnet | Should -BeTrue
+            $call.Script | Should -Be 'Test-VcfFirewallPorts.ps1'
+            $call.PSObject.Properties.Name | Should -Not -Contain 'EsxHost'
         }
         It 'leaves out a task whose script is not there' {
             Remove-Item (Join-Path $Fake 'Update-VcfFirewallRules.ps1'), (Join-Path $Fake 'Test-VcfFirewallPorts.ps1')

@@ -414,3 +414,59 @@ Describe 'Without a workbook' {
         { Invoke-PortTest @{ WorkbookPath = $null } } | Should -Throw '*-EsxHost*'
     }
 }
+
+Describe 'On screen' {
+    BeforeAll {
+        # In a folder without workbooks, with prepared answers. The colors are in the message data of Write-Host.
+        $Empty = Join-Path $TestDrive 'empty'; [void](New-Item -ItemType Directory -Path $Empty)
+        function Invoke-Screen([string[]]$Answers, [hashtable]$Parameters = @{}) {
+            $queue = New-Object System.Collections.Generic.Queue[string]
+            foreach ($a in $Answers) { $queue.Enqueue($a) }
+            Mock Start-Sleep { }
+            Mock Read-Host { if (-not $queue.Count) { throw "Unexpected question: $Prompt" }; $queue.Dequeue() }
+            Push-Location $Empty
+            try { $out = & $ScriptFile -Credential $Account -OutputFolder (Join-Path $TestDrive 'out') -CustomRulesPath '' @Parameters 6>&1 } finally { Pop-Location }
+            $queue.Count | Should -Be 0 -Because 'every answer should be used'
+            $lines = @($out | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { $_.MessageData })
+            [pscustomobject]@{ Result = $out | Where-Object { $_.PSObject.Properties['Tests'] }; Lines = $lines; Text = (@($lines | ForEach-Object { "$($_.Message)$(if (-not $_.NoNewLine) { "`n" })" }) -join '') }
+        }
+        function Get-Color($Screen, [string]$Like) { @($Screen.Lines | Where-Object { $_.Message -like $Like })[0].ForegroundColor }
+    }
+    It 'explains the test and asks for the hosts' {
+        New-World
+        $s = Invoke-Screen '', '192.0.2.101', '', '192.0.2.101, 192.0.2.201', '203.0.113.200', '', 'y'
+        $s.Text | Should -BeLike '*Tests whether the firewall*You need*needs two hosts, or one host and the witness*'
+        $s.Text | Should -BeLike "*Test-VcfFirewallPorts.ps1 *-EsxHost '192.0.2.101', '192.0.2.201' -WitnessHost '203.0.113.200'*"
+        $s.Text | Should -Not -BeLike '*Credential*'
+        $s.Result.Hosts.Count | Should -Be 3
+        Get-Color $s '*All OK*' | Should -Be 'Green'
+    }
+    It 'asks for the workbook and shows a command line that gives the same test' {
+        New-World
+        $s = Invoke-Screen 'y', $Workbook, '', '', '', 'n'
+        $s.Result.File | Should -BeNullOrEmpty
+        $s.Text -match '(?m)^  (\.\\Test-VcfFirewallPorts\.ps1 .*)$' | Should -BeTrue
+        $s.Result.Tests.Count | Should -Be (Invoke-PortTest @{ PlanOnly = $true }).Tests.Count
+        $Matches[1] | Should -BeLike "*-WorkbookPath '*workbook.xlsx'*"
+        $s.Text | Should -BeLike '*Nothing is sent*'
+    }
+    It 'shows red when something is blocked' {
+        New-World
+        $World.Blocked = @("$W>$A TCP 2233")
+        $s = Invoke-Screen 'y' @{ EsxHost = '192.0.2.101', '192.0.2.201'; WitnessHost = '203.0.113.200' }
+        $s.Text | Should -Not -BeLike '*You need*'
+        Get-Color $s '*BLOCKED*' | Should -Be 'Red'
+        $s.Text | Should -BeLike '*witness (203.0.113.200) -> esx-01a (198.51.100.11)*Blocked  TCP 2233*1 of * tests are blocked*'
+        Get-Color $s '*OPEN*' | Should -Be 'Green'
+        $s.Text | Should -Not -BeLike '*All OK*'
+    }
+    It 'is not green when <What>' -TestCases @(@{ What = 'a test cannot tell'; Text = '*need a look*' }, @{ What = 'a host is offline'; Text = '*not everything could be tested*' }) {
+        param($What, $Text)
+        New-World
+        $hosts = '192.0.2.101', '192.0.2.201'
+        if ($What -like '*offline') { $World.Offline = @('192.0.2.201') } else { $World.WrongPort = @($B); $World.Blocked = @("$B>$W TCP 2233") }
+        $s = Invoke-Screen 'y' @{ EsxHost = $hosts; WitnessHost = '203.0.113.200' }
+        Get-Color $s $Text | Should -Be 'Yellow'
+        $s.Text | Should -Not -BeLike '*All OK*'
+    }
+}
