@@ -33,6 +33,7 @@ Describe 'Start menu' {
         Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct)`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
         Set-Content (Join-Path $Fake 'Update-VcfFirewallRules.ps1') "param([string]`$InputPath, [string]`$SavePath, [switch]`$WhatIf)`n`$PSBoundParameters.WhatIf = [bool]`$WhatIf`n$record"
         Set-Content (Join-Path $Fake 'Test-VcfFirewallPorts.ps1') "param([string]`$WorkbookPath, [string]`$Domain, [string[]]`$EsxHost, [string]`$WitnessHost, [switch]`$IncludeSameSubnet, [switch]`$PlanOnly)`n`$PSBoundParameters.PlanOnly = [bool]`$PlanOnly; `$PSBoundParameters.IncludeSameSubnet = [bool]`$IncludeSameSubnet`n$record"
+        Set-Content (Join-Path $Fake 'Test-VcfHostConnectivity.ps1') "param([string]`$WorkbookPath)`n$record"
         Set-Content (Join-Path $Work 'pnp.xlsx') 'x'
     }
 
@@ -63,8 +64,12 @@ Describe 'Start menu' {
             $call.Script | Should -Be 'Test-VcfFirewallPorts.ps1'
             $call.PSObject.Properties.Name | Should -Not -Contain 'EsxHost'
         }
+        It 'starts the ping and DNS test' {
+            Invoke-StartMenu '5', 'q' | Should -Not -Match 'Command line for next time'
+            (Get-Call).Script | Should -Be 'Test-VcfHostConnectivity.ps1'
+        }
         It 'leaves out a task whose script is not there' {
-            Remove-Item (Join-Path $Fake 'Update-VcfFirewallRules.ps1'), (Join-Path $Fake 'Test-VcfFirewallPorts.ps1')
+            Remove-Item (Join-Path $Fake 'Update-VcfFirewallRules.ps1'), (Join-Path $Fake 'Test-VcfFirewallPorts.ps1'), (Join-Path $Fake 'Test-VcfHostConnectivity.ps1')
             Invoke-StartMenu '3', 'q' | Should -Not -Match '3\)'
             Get-Call | Should -BeNullOrEmpty
             Remove-Item (Join-Path $Fake 'New-VcfFirewallOverview.ps1')

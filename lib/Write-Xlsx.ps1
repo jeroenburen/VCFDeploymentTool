@@ -1,4 +1,4 @@
-# Writes an .xlsx file without Excel. Used by New-VcfFirewallOverview.ps1 and Test-VcfFirewallPorts.ps1.
+# Writes an .xlsx file without Excel. Used by New-VcfFirewallOverview.ps1 and the scripts that test on the ESX hosts.
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $MainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 $RelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'

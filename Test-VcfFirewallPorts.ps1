@@ -128,18 +128,10 @@ $ErrorActionPreference = 'Stop'
 $ScriptVersion = '1.5'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
-foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
+foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1', 'Esx-Ssh.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 
 #region ---------- Addresses ----------
-function ConvertTo-IPNumber([string]$Text) {
-    if ($Text -notmatch '^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$') { return $null }
-    $number = [int64]0
-    foreach ($i in 1..4) { if ([int]$Matches[$i] -gt 255) { return $null }; $number = $number * 256 + [int]$Matches[$i] }
-    return $number
-}
-function ConvertTo-IPText([int64]$Number) { return (@(24, 16, 8, 0 | ForEach-Object { [math]::Floor($Number / [math]::Pow(2, $_)) % 256 }) -join '.') }
-
 function Test-AddressInList([string]$Address, [string[]]$List) {
     # Is the address in a list of addresses, ranges (a-b) and subnets (a/24)? $null when the list has none of these.
     $ip = ConvertTo-IPNumber $Address; $known = $false
@@ -155,50 +147,10 @@ function Test-AddressInList([string]$Address, [string[]]$List) {
     if ($known) { return $false }
     return $null
 }
-function Expand-Address([string]$Text) {
-    # Every host address in the address of an endpoint. Subnets and missing values are left out.
-    foreach ($line in ($Text -split "`n")) {
-        if ($line -match '^([\d.]+)-([\d.]+)$') { $end = $Matches[2]; for ($i = ConvertTo-IPNumber $Matches[1]; $i -le (ConvertTo-IPNumber $end); $i++) { ConvertTo-IPText $i } }
-        elseif ($line -and $line -notmatch '/|MISSING:|TO FILL IN:') { $line.Trim() }
-    }
-}
 function Test-SameSubnet($A, $B) {
     $a1 = ConvertTo-IPNumber $A.Address; $b1 = ConvertTo-IPNumber $B.Address
     foreach ($mask in $A.Netmask, $B.Netmask) { $m = ConvertTo-IPNumber $mask; if (($a1 -band $m) -ne ($b1 -band $m)) { return $false } }
     return $true
-}
-#endregion
-
-#region ---------- SSH ----------
-function Connect-EsxHost([string]$Address, $Cred, [string]$Role) {
-    # One attempt with the given account and, when the host refuses it, one with another password. ESX locks an account after several failures.
-    $options = @{ ComputerName = $Address; ConnectionTimeout = 15; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
-    if ($AcceptHostKey) { $options.AcceptKey = $true }
-    try { return New-SSHSession -Credential $Cred @options }
-    catch {
-        if ($Force -or $_.Exception.Message -notmatch 'permission denied|authenticat|password') { throw }
-        Write-Host "  $Address refuses this account." -ForegroundColor Yellow
-        $other = Get-Credential -UserName $Cred.UserName -Message "Account for $Role $Address"
-        if (-not $other) { throw }
-        return New-SSHSession -Credential $other @options
-    }
-}
-function Start-Remote($EsxNode, [string]$Command, [int]$Seconds) {
-    # Starts a command and returns at once, so commands can run on all hosts at the same time.
-    $ssh = $EsxNode.Connection.Session.CreateCommand($Command)
-    $ssh.CommandTimeout = [TimeSpan]::FromSeconds($Seconds)
-    return [pscustomobject]@{ Ssh = $ssh; Node = $EsxNode.Name; Command = $Command; Started = Get-Date; Wait = $ssh.BeginExecute() }
-}
-function Receive-Remote($Job) {
-    # The output, or an empty text when the command failed or took too long. Everything goes to the log.
-    $text = ''; $problem = ''
-    try { $text = "$($Job.Ssh.EndExecute($Job.Wait))" } catch { $problem = "FAILED: $($_.Exception.Message)" }
-    if ("$($Job.Ssh.Error)") { $problem += " STDERR: $($Job.Ssh.Error)" }
-    $Script:Log.Add(('=== {0:HH:mm:ss} {1}, {2:N1} s: {3}' -f $Job.Started, $Job.Node, ((Get-Date) - $Job.Started).TotalSeconds, $Job.Command))
-    if ($problem) { $Script:Log.Add($problem) }
-    $Script:Log.Add($text)
-    $Job.Ssh.Dispose()
-    return $text
 }
 #endregion
 
@@ -637,16 +589,9 @@ try {
         }
         $output = @{}
         foreach ($name in $InventoryCommands.Keys) {
-            # ESX sometimes gives an error, for example when the list of connections changes while it reads it
-            foreach ($attempt in 1..3) {
-                if ($attempt -gt 1) { Start-Sleep -Seconds 1 }
-                $output[$name] = Receive-Remote (Start-Remote $node $InventoryCommands[$name] 60)
-                $usable = $output[$name].Trim() -and $output[$name] -notmatch '(?m)^\s*(Unable to |Error|Unknown command)'
-                if ($usable -or ($name -eq 'Vsan' -and -not $output[$name].Trim())) { $usable = $true; break }   # no output from vSAN is a host without vSAN
-            }
-            if (-not $usable) {
-                $warnings.Add("$address`: no usable output from '$($InventoryCommands[$name])'. See the log file.")
-            }
+            $read = Read-Remote $node $InventoryCommands[$name] -MayBeEmpty:($name -eq 'Vsan')   # no output from vSAN is a host without vSAN
+            $output[$name] = $read.Text
+            if (-not $read.Usable) { $warnings.Add("$address`: no usable output from '$($InventoryCommands[$name])'. See the log file.") }
         }
         Read-EsxHost $node $output
         if (-not @(Get-TrafficPort $node 'vsan').Count) { $node.Problem = 'No vmkernel port with vSAN traffic.'; $warnings.Add("$($node.Name): no vmkernel port with an IPv4 address carries vSAN traffic, so its vSAN rules are not tested.") }

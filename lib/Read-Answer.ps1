@@ -1,4 +1,4 @@
-# Asks questions with a default answer. Used by Start-VcfDeploymentTool.ps1 and Test-VcfFirewallPorts.ps1. Needs Read-Path.ps1.
+# Asks questions with a default answer. Used by the menu and the scripts that test on the ESX hosts. Needs Read-Path.ps1.
 
 function Read-Answer([string]$Question, [string]$Default) {
     $answer = Read-Host $(if ($Default) { "$Question [$Default]" } else { $Question })
