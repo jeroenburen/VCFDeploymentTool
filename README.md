@@ -247,7 +247,7 @@ With a workbook the script also checks whether DNS gives the planned address, an
 
 The report is `vcf-specs\<domain>-connectivity-test-<date>.xlsx`, with a `.log` file that has the output of the hosts.
 
-> Not yet tried on a real ESX host. Only IPv4 addresses are tested.
+> Tried on two real ESX hosts without a workbook, with all tests OK. A failing test and a run with a workbook have only been tried on simulated hosts. Only IPv4 addresses are tested.
 
 ## Not supported yet
 

@@ -25,7 +25,7 @@ BeforeAll {
             Down     = @()        # DNS servers that do not answer
             Broken   = @()        # DNS servers that answer with SERVFAIL
             Ping     = '3 packets transmitted, 3 packets received, 0% packet loss round-trip min/avg/max = 0.201/0.262/0.330 ms'
-            Style    = 'bind'     # or busybox: the format of nslookup
+            Style    = 'esx'      # or bind or busybox: the format of nslookup
             Offline  = @(); Garbled = @()
             Commands = New-Object System.Collections.Generic.List[string]
             Closed   = 0
@@ -42,10 +42,12 @@ BeforeAll {
             if ($reverse) { return "Server: $Server Address 1: $Server dns.example.com Name: $Query Address 1: $Query $answer" }
             return "Server: $Server Address 1: $Server dns.example.com Name: $Query Address 1: $answer $Query"
         }
+        # esx: the format of a real ESX host, with the port of the DNS server after a colon
+        $port = if ($w.Style -eq 'esx') { ':53' } else { '#53' }
         $arpa = if ($reverse) { $p = $Query.Split('.'); "$($p[3]).$($p[2]).$($p[1]).$($p[0]).in-addr.arpa" }
-        if (-not $answer) { return "Server: $Server Address: $Server#53 ** server can't find $(if ($reverse) { $arpa } else { $Query }): NXDOMAIN" }
-        if ($reverse) { return "$arpa name = $answer." }
-        return "Server: $Server Address: $Server#53 Name: $Query Address: $answer"
+        if (-not $answer) { return "Server: $Server Address: $Server$port ** server can't find $(if ($reverse) { $arpa } else { $Query }): NXDOMAIN" }
+        if ($reverse) { return $(if ($w.Style -eq 'esx') { "Server: $Server Address: $Server$port $arpa name = $answer" } else { "$arpa name = $answer." }) }
+        return "Server: $Server Address: $Server$port Name: $Query Address: $answer"
     }
     function Global:Get-SimOutput([string]$Address, [string]$Command) {
         $w = $Global:World
@@ -146,7 +148,7 @@ Describe 'With a workbook' {
 }
 
 Describe 'Results' {
-    It 'is OK with the output of <Style>' -TestCases @(@{ Style = 'bind' }, @{ Style = 'busybox' }) {
+    It 'is OK with the output of <Style>' -TestCases @(@{ Style = 'esx' }, @{ Style = 'bind' }, @{ Style = 'busybox' }) {
         param($Style)
         New-World; $World.Style = $Style
         $r = Invoke-Test
@@ -156,7 +158,7 @@ Describe 'Results' {
         (Get-Test $r 'Reverse DNS' '192.0.2.20')[0].Evidence | Should -Be 'nsx01.example.com.'
         (Get-Test $r 'Ping' '192.0.2.10')[0].Evidence | Should -BeLike '3 of 3*0.262 ms*'
     }
-    It 'fails on a name or address that is not in DNS (<Style>)' -TestCases @(@{ Style = 'bind' }, @{ Style = 'busybox' }) {
+    It 'fails on a name or address that is not in DNS (<Style>)' -TestCases @(@{ Style = 'esx' }, @{ Style = 'bind' }, @{ Style = 'busybox' }) {
         param($Style)
         New-World; $World.Style = $Style
         $World.Records.Remove('nsx01.example.com'); $World.NoPtr = @('192.0.2.30')
