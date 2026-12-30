@@ -89,7 +89,7 @@ BeforeAll {
                 return "Ruleset  Direction  Protocol  Port Type  Port Begin  Port End`n-------  ---------  --------  ---------  ----------  --------`n$($rows -join "`n")`n"
             }
             '^esxcli network firewall ruleset allowedip list' { return "Ruleset  Allowed IP Addresses`n-------  --------------------`nrdt                            $($Node.AllowedIp)`ncmmds                          $($Node.AllowedIp)`n" }
-            '^\(r=\$\(pktcap-uw' {
+            '^set -f; \(r=\$\(pktcap-uw' {
                 return (@(foreach ($m in [regex]::Matches($Command, 'pktcap-uw --vmk (\S+) --dir 1 --srcip (\S+) --dst(udp)?port (\d+) -c 1 ')) {
                             $ip = ($Node.Ports | Where-Object { $_.Vmk -eq $m.Groups[1].Value }).Ip; $from = $m.Groups[2].Value; $port = $m.Groups[4].Value
                             $protocol = if ($m.Groups[3].Success) { 'UDP' } else { 'TCP' }
@@ -144,7 +144,7 @@ BeforeAll {
             $Global:World.Commands.Add($text)
             # A capture gives its output at the end, a test sends its packets at the start
             $command = [pscustomobject]@{ Node = $this.Node; Text = $text; CommandTimeout = $null; Output = $null }
-            $command | Add-Member ScriptMethod BeginExecute { if ($this.Text -notmatch '^tcpdump|^\(r=\$\(pktcap') { $this.Output = Get-SimOutput $this.Node $this.Text }; return 'waiting' }
+            $command | Add-Member ScriptMethod BeginExecute { if ($this.Text -notmatch '^tcpdump|^set -f; \(r=\$\(pktcap') { $this.Output = Get-SimOutput $this.Node $this.Text }; return 'waiting' }
             $command | Add-Member ScriptMethod EndExecute { param($wait) if ($null -eq $this.Output) { $this.Output = Get-SimOutput $this.Node $this.Text }; return $this.Output }
             $command | Add-Member ScriptMethod Dispose { }
             return $command
@@ -332,6 +332,14 @@ Describe 'Safety' {
         New-World
         [void](Invoke-PortTest)
         $World.Commands -match ' (set|add|remove)\b|vim-cmd|/etc/init.d| -w \S*\.pcap' | Should -BeNullOrEmpty
+    }
+    It 'only uses commands that are known to work on ESX' {
+        New-World
+        $World.Nodes['192.0.2.101'].ClosedSets = @('rdt')
+        [void](Invoke-PortTest)
+        $used = foreach ($c in ($World.Commands -replace "'[^']*'")) { [regex]::Matches($c, '(?:^|\||;|&&|\bdo|(?<!2>)&(?!\d)|\()\s*([a-z][\w-]*)(?=\s|$)') | ForEach-Object { $_.Groups[1].Value } }
+        $used | Sort-Object -Unique | Where-Object { $_ -notin 'esxcli', 'tcpdump-uw', 'pktcap-uw', 'nc', 'vmkping', 'grep', 'sleep', 'kill', 'echo', 'wait', 'trap', 'set', 'true', 'for', 'do', 'done' } | Should -BeNullOrEmpty
+        $used | Should -Contain 'pktcap-uw'
     }
     It 'goes on without a host that is offline, and closes the other sessions' {
         New-World

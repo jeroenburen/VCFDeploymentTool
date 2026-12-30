@@ -93,8 +93,9 @@
     Tries the script on a cluster in one subnet, without a witness.
 
 .NOTES
-    Version 1.2
+    Version 1.3
 
+    1.3  Does not use the command tr on the hosts, because its output is empty on ESX 9.0.2. Logs all error output.
     1.2  Also tests ports that the ESX firewall of the destination does not allow, with a capture in front of that firewall.
     1.1  TCP is judged by the captured answer instead of the text of nc. Writes a log. Reports data that a host did not give.
     1.0  First version.
@@ -117,7 +118,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.2'
+$ScriptVersion = '1.3'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
@@ -185,7 +186,7 @@ function Receive-Remote($Job) {
     # The output, or an empty text when the command failed or took too long. Everything goes to the log.
     $text = ''; $problem = ''
     try { $text = "$($Job.Ssh.EndExecute($Job.Wait))" } catch { $problem = "FAILED: $($_.Exception.Message)" }
-    if (-not $text -and "$($Job.Ssh.Error)") { $problem += " STDERR: $($Job.Ssh.Error)" }
+    if ("$($Job.Ssh.Error)") { $problem += " STDERR: $($Job.Ssh.Error)" }
     $Script:Log.Add(('=== {0:HH:mm:ss} {1}, {2:N1} s: {3}' -f $Job.Started, $Job.Node, ((Get-Date) - $Job.Started).TotalSeconds, $Job.Command))
     if ($problem) { $Script:Log.Add($problem) }
     $Script:Log.Add($text)
@@ -310,9 +311,9 @@ function Get-SwitchCaptureCommand([string]$Vmk, $Tests, [int]$Seconds) {
     # "running" then shows that it did not stop earlier. Every line of output starts with @@.
     $parts = foreach ($t in $Tests) {
         $option = if ($t.Protocol -eq 'UDP') { '--dstudpport' } else { '--dstport' }
-        "(r=`$(pktcap-uw --vmk $Vmk --dir 1 --srcip $($t.From.Address) $option $($t.Port) -c 1 2>&1 & p=`$!; trap 'kill `$p 2>/dev/null' HUP TERM; sleep $Seconds; kill -INT `$p 2>/dev/null && echo running; sleep 1; kill `$p 2>/dev/null; wait `$p 2>/dev/null); echo ""@@ `$(echo ""$($t.Protocol) $($t.Port) $($t.From.Address) `$r"" | tr '\n' ' ')"") &"
+        "(r=`$(pktcap-uw --vmk $Vmk --dir 1 --srcip $($t.From.Address) $option $($t.Port) -c 1 2>&1 & p=`$!; trap 'kill `$p 2>/dev/null' HUP TERM; sleep $Seconds; kill -INT `$p 2>/dev/null && echo running; sleep 1; kill `$p 2>/dev/null; wait `$p 2>/dev/null); echo ""@@ $($t.Protocol) $($t.Port) $($t.From.Address)"" `$r) &"
     }
-    return "$($parts -join ' ') wait"
+    return "set -f; $($parts -join ' ') wait"   # echo with `$r without quotes puts the output on one line; set -f leaves [1] and * alone
 }
 function ConvertFrom-SwitchCapture([string]$Text) {
     # "protocol|source|port" with Seen, or $false when the capture ran until the end without a packet. No entry when it did not work.
@@ -331,7 +332,7 @@ function Get-ProbeCommand($Tests) {
     $parts = foreach ($t in $Tests) {
         $from = $t.From.Address; $to = $t.To.Address
         switch ($t.Protocol) {
-            'TCP' { "(r=`$(nc -z -v -w 3 -s $from $to $($t.Port) 2>&1 | tr '\n' ' '); echo ""@@ TCP $($t.Port) `$r"") &" }
+            'TCP' { "(r=`$(nc -z -v -w 3 -s $from $to $($t.Port) 2>&1); echo ""@@ TCP $($t.Port)"" `$r) &" }
             'UDP' { "(for i in 1 2 3; do echo test | nc -u -w 1 -s $from $to $($t.Port) >/dev/null 2>&1; done; echo ""@@ UDP $($t.Port) sent"") &" }
             'ICMP' {
                 "(r=`$(vmkping -I $($t.From.Name) -c 3 -W 2 $to 2>&1 | grep received); echo ""@@ PING 0 `$r"") &"
@@ -339,7 +340,7 @@ function Get-ProbeCommand($Tests) {
             }
         }
     }
-    return "$($parts -join ' ') wait"
+    return "set -f; $($parts -join ' ') wait"   # echo with `$r without quotes puts the output on one line; set -f leaves [1] and * alone
 }
 
 function Invoke-Capture($Tests, [int]$Seconds, [switch]$Send) {
