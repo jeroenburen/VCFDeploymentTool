@@ -8,6 +8,7 @@
       VCF JSON files      New-VcfDeploymentSpec.ps1 -Menu
       Firewall overview   New-VcfFirewallOverview.ps1
       Firewall rules      Update-VcfFirewallRules.ps1
+      Firewall port test  Test-VcfFirewallPorts.ps1
 
     After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -16,9 +17,10 @@
     .\Start-VcfDeploymentTool.ps1
 
 .NOTES
-    Version 1.1
+    Version 1.2
 
     Change history:
+      1.2  Firewall port test.
       1.1  Tab completes paths.
       1.0  First version.
 #>
@@ -94,6 +96,19 @@ $Tasks = @(@(
                 '3' { [ordered]@{ InputPath = Read-ExistingFile 'Saved list' '' '.json' } }
                 '4' { [ordered]@{ SavePath = Read-Path 'Save as' '.\broadcom-ports.json' '.json' } }
             }
+        }
+    }
+    @{
+        Name = 'Firewall port test'; Description = 'test the vSAN and witness rules between the ESX hosts'
+        Script = 'Test-VcfFirewallPorts.ps1'
+        Input = {
+            $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
+            do { $domain = Read-Answer 'Domain: Mgmt or Wld' 'Mgmt' } until ($domain -in 'Mgmt', 'Wld')
+            if ($domain -ne 'Mgmt') { $parameters.Domain = $domain }
+            $hosts = @((Read-Answer 'Management addresses of the ESX hosts (Enter = from the workbook)') -split '[,\s]+' | Where-Object { $_ })
+            if ($hosts) { $parameters.EsxHost = $hosts }
+            if ((Read-Answer 'Only show the plan, without sending anything? (y/n)' 'y') -notmatch '^n') { $parameters.PlanOnly = $true }
+            $parameters
         }
     }
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $PSScriptRoot $_.Script) })

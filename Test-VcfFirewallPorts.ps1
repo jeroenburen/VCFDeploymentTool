@@ -1,0 +1,592 @@
+<#
+.SYNOPSIS
+    Tests from the ESX hosts whether the firewall lets the required vSAN and vSAN witness traffic through.
+
+.DESCRIPTION
+    Takes the vSAN rules from New-VcfFirewallOverview.ps1 and tests them between the real hosts, over SSH:
+
+      1. Inspect  Reads the vmkernel ports, routes, connections and ESX firewall of every host.
+      2. Plan     Shows which host tests which address and port, from which vmkernel port. Stops here with -PlanOnly.
+      3. Listen   Captures packets on all hosts for some seconds. Normal vSAN traffic can already prove a rule.
+      4. Test     Sends test packets for the rest (nc, vmkping), while both the source and the destination capture.
+      5. Report   Writes an .xlsx file with the results and a list of blocked flows for the firewall team.
+
+    A port counts as open when the packet reaches the destination. Nothing has to listen or answer there, so rules
+    for a port without a service can be tested too. Every direction is a separate test.
+
+    Result:
+
+      Open        The packet reached the destination, or there is a connection.
+      Blocked     The packet left the source and did not reach the destination.
+      Check       The packet arrived, but the expected answer did not. Or large packets do not get through.
+      Unknown     The test cannot tell. The column Evidence says why.
+      Not tested  A host could not be reached or has no suitable vmkernel port.
+
+    Traffic between hosts uses the vmkernel port that vSAN reports as 'vsan'. Traffic to the witness uses the
+    port with the type 'witness' when a host has one. The witness itself always uses its 'vsan' port.
+
+    The script changes no settings on the hosts and writes no files there. It uses only tools that ESX has. A capture
+    stops by itself, also when the connection is lost. SSH has to be enabled on every host; the script does not do that.
+
+    Needs the module Posh-SSH: Install-Module Posh-SSH -Scope CurrentUser
+    Works in Windows PowerShell 5.1 and PowerShell 7.
+
+.PARAMETER WorkbookPath
+    The filled-in Planning and Preparation Workbook.
+
+.PARAMETER Domain
+    The domain whose cluster is tested: Mgmt (default) or Wld.
+
+.PARAMETER EsxHost
+    Management addresses of the ESX hosts. Default: the hosts of the domain in the workbook, in both availability zones.
+
+.PARAMETER WitnessHost
+    Management address of the vSAN witness. Default: the witness in the workbook. Use '' to test without a witness.
+
+.PARAMETER Credential
+    Account for SSH, usually root. The script asks for it when it is left out, and asks again for a host that refuses it.
+
+.PARAMETER WitnessCredential
+    Account for the witness. Default: the same as for the hosts.
+
+.PARAMETER PlanOnly
+    Only inspects the hosts and shows the plan. No captures and no test packets.
+
+.PARAMETER Force
+    Does not ask for confirmation or for another password.
+
+.PARAMETER AcceptHostKey
+    Accepts the SSH key of a host that Posh-SSH does not know yet. Without it Posh-SSH asks for every new host.
+
+.PARAMETER IncludeSameSubnet
+    Also tests between hosts in one subnet. No firewall sees that traffic; use it to try the script.
+
+.PARAMETER ListenSeconds
+    How long to listen for normal vSAN traffic before the test. Default: 10.
+
+.PARAMETER OutputFolder
+    Folder for the report. Default: .\vcf-specs. Every run writes a new file.
+
+.PARAMETER CustomRulesPath
+    Your own rules and corrections. See New-VcfFirewallOverview.ps1.
+
+.EXAMPLE
+    .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -PlanOnly
+
+.EXAMPLE
+    .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx
+
+.EXAMPLE
+    .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -EsxHost 10.0.0.11, 10.0.0.12 -WitnessHost '' -IncludeSameSubnet
+
+.NOTES
+    Version 1.0
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$WorkbookPath,
+    [ValidateSet('Mgmt', 'Wld')][string]$Domain = 'Mgmt',
+    [string[]]$EsxHost,
+    [string]$WitnessHost,
+    [System.Management.Automation.PSCredential]$Credential,
+    [System.Management.Automation.PSCredential]$WitnessCredential,
+    [switch]$PlanOnly,
+    [switch]$Force,
+    [switch]$AcceptHostKey,
+    [switch]$IncludeSameSubnet,
+    [ValidateRange(5, 120)][int]$ListenSeconds = 10,
+    [string]$OutputFolder = (Join-Path (Get-Location) 'vcf-specs'),
+    [string]$CustomRulesPath
+)
+
+$ErrorActionPreference = 'Stop'
+$ScriptVersion = '1.0'
+$RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
+$ProbeStart = 3
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
+
+#region ---------- Addresses ----------
+function ConvertTo-IPNumber([string]$Text) {
+    if ($Text -notmatch '^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$') { return $null }
+    $number = [int64]0
+    foreach ($i in 1..4) { if ([int]$Matches[$i] -gt 255) { return $null }; $number = $number * 256 + [int]$Matches[$i] }
+    return $number
+}
+function ConvertTo-IPText([int64]$Number) { return (@(24, 16, 8, 0 | ForEach-Object { [math]::Floor($Number / [math]::Pow(2, $_)) % 256 }) -join '.') }
+
+function Test-AddressInList([string]$Address, [string[]]$List) {
+    # Is the address in a list of addresses, ranges (a-b) and subnets (a/24)? $null when the list has none of these.
+    $ip = ConvertTo-IPNumber $Address; $known = $false
+    foreach ($item in $List) {
+        $item = "$item".Trim()
+        if ($item -match '^([\d.]+)/(\d+)$') { $size = [int64][math]::Pow(2, 32 - [int]$Matches[2]); $first = ConvertTo-IPNumber $Matches[1]; if ($null -eq $first) { continue }; $first -= $first % $size; $last = $first + $size - 1 }
+        elseif ($item -match '^([\d.]+)-([\d.]+)$') { $end = $Matches[2]; $first = ConvertTo-IPNumber $Matches[1]; $last = ConvertTo-IPNumber $end }
+        else { $first = ConvertTo-IPNumber $item; $last = $first }
+        if ($null -eq $first -or $null -eq $last) { continue }
+        $known = $true
+        if ($ip -ge $first -and $ip -le $last) { return $true }
+    }
+    if ($known) { return $false }
+    return $null
+}
+function Expand-Address([string]$Text) {
+    # Every host address in the address of an endpoint. Subnets and missing values are left out.
+    foreach ($line in ($Text -split "`n")) {
+        if ($line -match '^([\d.]+)-([\d.]+)$') { $end = $Matches[2]; for ($i = ConvertTo-IPNumber $Matches[1]; $i -le (ConvertTo-IPNumber $end); $i++) { ConvertTo-IPText $i } }
+        elseif ($line -and $line -notmatch '/|MISSING:|TO FILL IN:') { $line.Trim() }
+    }
+}
+function Test-SameSubnet($A, $B) {
+    $a1 = ConvertTo-IPNumber $A.Address; $b1 = ConvertTo-IPNumber $B.Address
+    foreach ($mask in $A.Netmask, $B.Netmask) { $m = ConvertTo-IPNumber $mask; if (($a1 -band $m) -ne ($b1 -band $m)) { return $false } }
+    return $true
+}
+#endregion
+
+#region ---------- SSH ----------
+function Connect-EsxHost([string]$Address, $Cred, [string]$Role) {
+    # One attempt with the given account and, when the host refuses it, one with another password. ESX locks an account after several failures.
+    $options = @{ ComputerName = $Address; ConnectionTimeout = 15; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
+    if ($AcceptHostKey) { $options.AcceptKey = $true }
+    try { return New-SSHSession -Credential $Cred @options }
+    catch {
+        if ($Force -or $_.Exception.Message -notmatch 'permission denied|authenticat|password') { throw }
+        Write-Host "  $Address refuses this account." -ForegroundColor Yellow
+        $other = Get-Credential -UserName $Cred.UserName -Message "Account for $Role $Address"
+        if (-not $other) { throw }
+        return New-SSHSession -Credential $other @options
+    }
+}
+function Start-Remote($EsxNode, [string]$Command, [int]$Seconds) {
+    # Starts a command and returns at once, so commands can run on all hosts at the same time.
+    $ssh = $EsxNode.Connection.Session.CreateCommand($Command)
+    $ssh.CommandTimeout = [TimeSpan]::FromSeconds($Seconds)
+    return [pscustomobject]@{ Ssh = $ssh; Wait = $ssh.BeginExecute() }
+}
+function Receive-Remote($Job) {
+    # The output, or an empty text when the command failed or took too long.
+    try { return "$($Job.Ssh.EndExecute($Job.Wait))" } catch { Write-Verbose "SSH: $($_.Exception.Message)"; return '' } finally { $Job.Ssh.Dispose() }
+}
+#endregion
+
+#region ---------- Read the hosts ----------
+$InventoryCommands = [ordered]@{
+    HostName    = 'esxcli system hostname get'
+    Version     = 'esxcli system version get'
+    Vsan        = 'esxcli vsan network list'
+    Address     = 'esxcli network ip interface ipv4 address list'
+    Interface   = 'esxcli network ip interface list'
+    Connection  = 'esxcli network ip connection list'
+    Firewall    = 'esxcli network firewall get'
+    Ruleset     = 'esxcli network firewall ruleset list'
+    RulesetRule = 'esxcli network firewall ruleset rule list'
+    AllowedIp   = 'esxcli network firewall ruleset allowedip list'
+}
+
+function ConvertFrom-VsanNetwork([string]$Text) {
+    # vmkernel ports with their vSAN traffic type
+    $name = $null
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -match '^\s*VmkNic Name:\s*(\S+)') { $name = $Matches[1] }
+        elseif ($name -and $line -match '^\s*Traffic Type:\s*(\S+)') { [pscustomobject]@{ Name = $name; Type = $Matches[1] }; $name = $null }
+    }
+}
+function ConvertFrom-Connection([string]$Text) {
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -match '^(tcp|udp)\S*\s+\d+\s+\d+\s+(\S+):(\d+)\s+(\S+):(\d+)\s*(LISTEN|ESTABLISHED)?') {
+            [pscustomobject]@{ Protocol = $Matches[1].ToUpperInvariant(); Local = $Matches[2]; LocalPort = [int]$Matches[3]; Remote = $Matches[4]; RemotePort = [int]$Matches[5]; State = "$($Matches[6])" }
+        }
+    }
+}
+function ConvertFrom-EsxFirewall($Output) {
+    # Rules of the rulesets that are enabled, with the addresses they allow. Enabled is $null when the output is not understood.
+    $enabled = if ($Output.Firewall -match '(?m)^\s*Enabled:\s*(true|false)') { $Matches[1] -eq 'true' } else { $null }
+    $sets = @{}
+    foreach ($line in ($Output.Ruleset -split "`r?`n")) { if ($line -match '^(\S+)\s+(true|false)\b') { $sets[$Matches[1]] = [pscustomobject]@{ Enabled = $Matches[2] -eq 'true'; Allowed = @() } } }
+    foreach ($line in ($Output.AllowedIp -split "`r?`n")) { if ($line -match '^(\S+)\s+(\S.*?)\s*$' -and $sets.ContainsKey($Matches[1])) { $sets[$Matches[1]].Allowed = @($Matches[2] -split '[,\s]+') } }
+    $rules = foreach ($line in ($Output.RulesetRule -split "`r?`n")) {
+        if ($line -match '^(\S+)\s+(Inbound|Outbound)\s+(TCP|UDP)\s+Dst\s+(\d+)\s+(\d+)' -and $sets.ContainsKey($Matches[1]) -and $sets[$Matches[1]].Enabled) {
+            [pscustomobject]@{ Direction = $Matches[2]; Protocol = $Matches[3]; First = [int]$Matches[4]; Last = [int]$Matches[5]; Allowed = $sets[$Matches[1]].Allowed }
+        }
+    }
+    return [pscustomobject]@{ Enabled = $enabled; Rules = @($rules); Readable = $enabled -eq $false -or ($sets.Count -and @($rules).Count) }
+}
+function Test-EsxFirewall($Firewall, [string]$Direction, [string]$Protocol, [int]$Port, [string]$Peer) {
+    # Does the firewall of the host itself allow this? $null when that is not known.
+    if ($Protocol -eq 'ICMP' -or $Firewall.Enabled -eq $false) { return $true }
+    if (-not $Firewall.Readable) { return $null }
+    foreach ($rule in $Firewall.Rules) {
+        if ($rule.Direction -ne $Direction -or $rule.Protocol -ne $Protocol -or $Port -lt $rule.First -or $Port -gt $rule.Last) { continue }
+        if ($rule.Allowed -contains 'All' -or (Test-AddressInList $Peer $rule.Allowed)) { return $true }
+    }
+    return $false
+}
+
+function Read-EsxHost($EsxNode, $Output) {
+    # Fills in the vmkernel ports, connections and firewall of a host.
+    if ($Output.HostName -match '(?m)^\s*Fully Qualified Domain Name:\s*(\S+)') { $EsxNode.Name = $Matches[1] } elseif ($Output.HostName -match '(?m)^\s*Host Name:\s*(\S+)') { $EsxNode.Name = $Matches[1] }
+    if ($Output.Version -match '(?m)^\s*Version:\s*(\S+)') { $EsxNode.Version = $Matches[1] }
+    $mtu = @{}; $name = $null
+    foreach ($line in ($Output.Interface -split "`r?`n")) { if ($line -match '^\s*Name:\s*(\S+)') { $name = $Matches[1] } elseif ($name -and $line -match '^\s*MTU:\s*(\d+)') { $mtu[$name] = [int]$Matches[1] } }
+    $types = @(ConvertFrom-VsanNetwork $Output.Vsan)
+    $EsxNode.Ports = @(foreach ($line in ($Output.Address -split "`r?`n")) {
+            if ($line -notmatch '^(vmk\d+)\s+(\d[\d.]+)\s+(\d[\d.]+)') { continue }
+            $vmk = $Matches[1]; $ip = $Matches[2]; $mask = $Matches[3]
+            [pscustomobject]@{ Node = $EsxNode; Name = $vmk; Address = $ip; Netmask = $mask; Mtu = $mtu[$vmk]; Types = @($types | Where-Object { $_.Name -eq $vmk } | ForEach-Object { $_.Type }) }
+        })
+    $EsxNode.Connections = @(ConvertFrom-Connection $Output.Connection)
+    $EsxNode.Firewall = ConvertFrom-EsxFirewall $Output
+    foreach ($type in ($types | Where-Object { $_.Name -notin $EsxNode.Ports.Name })) { $warnings.Add("$($EsxNode.Name): $($type.Name) carries $($type.Type) traffic but has no IPv4 address. IPv6 is not tested.") }
+}
+function Get-TrafficPort($EsxNode, [string]$Purpose) {
+    # The vmkernel ports for traffic between hosts (vsan) or with the witness (witness).
+    if ($Purpose -eq 'witness' -and -not $EsxNode.IsWitness) {
+        $ports = @($EsxNode.Ports | Where-Object { $_.Types -contains 'witness' })
+        if ($ports.Count) { return $ports }
+    }
+    return @($EsxNode.Ports | Where-Object { $_.Types -contains 'vsan' })
+}
+#endregion
+
+#region ---------- Capture and test ----------
+function Get-CaptureCommand([string]$Vmk, [string[]]$Peers, [int[]]$Ports, [int]$Seconds) {
+    # New TCP connections (SYN), UDP and ping. Established vSAN traffic is far too much to capture.
+    $filter = 'icmp'
+    if ($Ports.Count) { $filter = "icmp or ((tcp[13] & 2 != 0 or udp) and ($(@($Ports | ForEach-Object { "port $_" }) -join ' or ')))" }
+    $filter = "($(@($Peers | ForEach-Object { "host $_" }) -join ' or ')) and ($filter)"
+    # The shell on the host stops the capture, so it also ends when this computer loses the connection.
+    return "tcpdump-uw -l -n -i $Vmk '$filter' 2>&1 & p=`$!; trap 'kill `$p 2>/dev/null' HUP INT TERM; sleep $Seconds; kill `$p; wait `$p 2>/dev/null; true"
+}
+function ConvertFrom-Capture([string]$Text, [string]$Vmk) {
+    # Counts packets as "protocol|source|destination|port". Only first packets of a connection, not the answers.
+    $seen = @{}
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -match ' IP (\d+\.\d+\.\d+\.\d+) > (\d+\.\d+\.\d+\.\d+): ICMP echo request') { $key = "ICMP|$($Matches[1])|$($Matches[2])|0" }
+        elseif ($line -match ' IP (\d+\.\d+\.\d+\.\d+)\.\d+ > (\d+\.\d+\.\d+\.\d+)\.(\d+): (.*)$') {
+            $from = $Matches[1]; $to = $Matches[2]; $port = $Matches[3]; $rest = $Matches[4]
+            if ($rest -match '^Flags \[([^\]]*)\]') { if ($Matches[1] -notmatch 'S' -or $Matches[1] -match '\.') { continue }; $key = "TCP|$from|$to|$port" } else { $key = "UDP|$from|$to|$port" }
+        }
+        else { continue }
+        $seen[$key] = 1 + $seen[$key]
+    }
+    $complete = $Text -match "listening on $Vmk\b" -and $Text -match '\d+ packets? captured' -and $Text -notmatch '(?m)^\s*[1-9]\d* packets? dropped by kernel'
+    return [pscustomobject]@{ Seen = $seen; Complete = $complete }
+}
+
+function Get-ProbeCommand($Tests) {
+    # All tests from one vmkernel port to one address, at the same time. Every line of output starts with @@.
+    $parts = foreach ($t in $Tests) {
+        $from = $t.From.Address; $to = $t.To.Address
+        switch ($t.Protocol) {
+            'TCP' { "(r=`$(nc -z -v -w 3 -s $from $to $($t.Port) 2>&1 | tr '\n' ' '); echo ""@@ TCP $($t.Port) `$r"") &" }
+            'UDP' { "(for i in 1 2 3; do echo test | nc -u -w 1 -s $from $to $($t.Port) >/dev/null 2>&1; done; echo ""@@ UDP $($t.Port) sent"") &" }
+            'ICMP' {
+                "(r=`$(vmkping -I $($t.From.Name) -c 3 -W 2 $to 2>&1 | grep received); echo ""@@ PING 0 `$r"") &"
+                if ($t.Size) { "(r=`$(vmkping -I $($t.From.Name) -d -s $($t.Size) -c 3 -W 2 $to 2>&1 | grep received); echo ""@@ SIZE 0 `$r"") &" }
+            }
+        }
+    }
+    return "$($parts -join ' ') wait"
+}
+
+function Invoke-Capture($Tests, [int]$Seconds, [switch]$Send) {
+    # Captures on every vmkernel port in the tests and, with -Send, sends the test packets meanwhile.
+    # Adds the evidence to the tests.
+    $jobs = New-Object System.Collections.Generic.List[object]
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $captures = @{}
+    foreach ($group in (@($Tests | ForEach-Object { $_.From; $_.To }) | Group-Object { "$($_.Node.Address)|$($_.Name)" })) {
+        $port = $group.Group[0]
+        $mine = @($Tests | Where-Object { $_.From -eq $port -or $_.To -eq $port })
+        $peers = @($mine | ForEach-Object { $_.From.Address; $_.To.Address } | Where-Object { $_ -ne $port.Address } | Select-Object -Unique)
+        $numbers = @($mine | Where-Object { $_.Protocol -ne 'ICMP' } | ForEach-Object { $_.Port } | Sort-Object -Unique)
+        $jobs.Add([pscustomobject]@{ Key = $group.Name; Vmk = $port.Name; Job = Start-Remote $port.Node (Get-CaptureCommand $port.Name $peers $numbers $Seconds) ($Seconds + 30) })
+    }
+    $late = $false
+    if ($Send) {
+        Start-Sleep -Seconds $ProbeStart
+        $probes = @(foreach ($group in ($Tests | Group-Object { "$($_.From.Node.Address)|$($_.From.Name)|$($_.To.Address)" })) {
+                [pscustomobject]@{ Tests = $group.Group; Job = Start-Remote $group.Group[0].From.Node (Get-ProbeCommand $group.Group) 30 }
+            })
+        foreach ($probe in $probes) {
+            $answers = @{}
+            foreach ($line in ((Receive-Remote $probe.Job) -split "`r?`n")) { if ($line -match '^@@ (\w+) (\d+) ?(.*)$') { $answers["$($Matches[1])|$($Matches[2])"] = $Matches[3] } }
+            foreach ($t in $probe.Tests) {
+                $t.Sent = $true
+                if ($t.Protocol -eq 'ICMP') { $t.Answer = "$($answers['PING|0'])"; $t.SizeAnswer = "$($answers['SIZE|0'])" } else { $t.Answer = "$($answers["$($t.Protocol)|$($t.Port)"])" }
+            }
+        }
+        # Packets that were sent after the capture ended prove nothing.
+        $late = $watch.Elapsed.TotalSeconds -gt $Seconds - 1
+    }
+    foreach ($j in $jobs) { $captures[$j.Key] = ConvertFrom-Capture (Receive-Remote $j.Job) $j.Vmk }
+    foreach ($t in $Tests) {
+        $key = "$($t.Protocol)|$($t.From.Address)|$($t.To.Address)|$($t.Port)"
+        $source = $captures["$($t.From.Node.Address)|$($t.From.Name)"]; $target = $captures["$($t.To.Node.Address)|$($t.To.Name)"]
+        $t.Left = [int]$source.Seen[$key]; $t.Arrived = [int]$target.Seen[$key]
+        $t.Captured = $source.Complete -and $target.Complete -and -not $late
+    }
+}
+
+function Test-Listener($Test) {
+    # Does a service on the destination listen on this address and port?
+    return [bool]@($Test.To.Node.Connections | Where-Object { $_.Protocol -eq $Test.Protocol -and $_.LocalPort -eq $Test.Port -and $_.State -notin 'ESTABLISHED' -and $_.Local -in $Test.To.Address, '0.0.0.0', '[::]', '*' }).Count
+}
+function Set-Result($Test, [string]$Result, [string]$Evidence) { $Test.Result = $Result; $Test.Evidence = $Evidence }
+
+function Resolve-Test($Test) {
+    # Turns the evidence into a result. Leaves the result empty when a test packet is still needed.
+    $t = $Test
+    $route = "$($t.From.Name) of $($t.From.Node.Name)"
+    if ($t.Protocol -eq 'TCP') {
+        $live = @($t.To.Node.Connections | Where-Object { $_.State -eq 'ESTABLISHED' -and $_.Local -eq $t.To.Address -and $_.LocalPort -eq $t.Port -and $_.Remote -eq $t.From.Address }).Count
+        if ($live) { Set-Result $t 'Open' "The source has $live connection(s) to this port."; return }
+        if ($t.Answer -match 'succeeded') { Set-Result $t 'Open' 'The connection succeeded.'; return }
+    }
+    if ($t.Protocol -eq 'ICMP' -and $t.Answer -match '(\d+) packets received' -and [int]$Matches[1] -gt 0) {
+        if ($t.Size -and $t.SizeAnswer -notmatch '[1-9]\d* packets received') { Set-Result $t 'Check' "Ping works, but packets of $($t.Size + 28) bytes (the MTU of the vmkernel ports) do not get through. Check the MTU on the path; this is not a firewall rule." }
+        else { Set-Result $t 'Open' "Ping works$(if ($t.Size) { ", also with packets of $($t.Size + 28) bytes" })." }
+        return
+    }
+    if ($t.Arrived) {
+        $odd = if ($t.Sent -and -not $t.Left) { " It did not leave through $route`: check the routes of the source." }
+        if (-not $t.Sent) { Set-Result $t 'Open' 'Normal traffic from the source arrives at the destination.' }
+        elseif ($t.Protocol -eq 'ICMP') { Set-Result $t 'Check' "The ping arrives, but the answer does not come back.$odd" }
+        elseif ($t.Protocol -eq 'TCP' -and $t.Answer -notmatch 'refused' -and (Test-Listener $t)) { Set-Result $t 'Check' "The packet arrives and a service listens, but no connection was made. Check the way back.$odd" }
+        else { Set-Result $t 'Open' "The packet arrives at the destination. $(if (Test-Listener $t) { 'A service listens there.' } else { 'Nothing listens there, which is fine for this test.' })$odd" }
+        return
+    }
+    # From here on the packet did not arrive. Several packets of normal UDP traffic say as much as a test packet.
+    if (-not $t.Sent -and -not ($t.Protocol -eq 'UDP' -and $t.Left -ge 3 -and $t.Captured)) { return }
+    if (-not $t.Captured) { Set-Result $t 'Unknown' 'The capture on the source or the destination did not work, or packets were lost in it.'; return }
+    if (-not $t.Left) { Set-Result $t 'Unknown' "The test packet did not leave through $route. Check the routes of the source."; return }
+    foreach ($side in @(@{ Node = $t.From.Node; Direction = 'Outbound'; Peer = $t.To.Address }, @{ Node = $t.To.Node; Direction = 'Inbound'; Peer = $t.From.Address })) {
+        $allowed = Test-EsxFirewall $side.Node.Firewall $side.Direction $t.Protocol $t.Port $side.Peer
+        if ($allowed) { continue }
+        $reason = if ($null -eq $allowed) { 'could not be read' } else { "does not allow this port ($($side.Direction.ToLowerInvariant()))" }
+        Set-Result $t 'Unknown' "The packet did not arrive, but the ESX firewall of $($side.Node.Name) $reason, so it can be the cause."
+        return
+    }
+    $how = if ($t.Answer -match 'refused') { ' Something in between refused the connection.' } elseif (-not $t.Sent) { ' Seen with normal traffic.' }
+    Set-Result $t 'Blocked' "The packet left the source and did not arrive at the destination.$how"
+}
+#endregion
+
+#region ---------- Main ----------
+if (-not (Get-Command New-SSHSession -ErrorAction SilentlyContinue)) { throw 'This script needs the module Posh-SSH. Install it with: Install-Module Posh-SSH -Scope CurrentUser' }
+$warnings = New-Object System.Collections.Generic.List[string]
+$nodes = New-Object System.Collections.Generic.List[object]
+
+# The rules come from the overview, so the numbers are the same as in the overview of this workbook
+Write-Host 'Reading the firewall rules from the workbook' -ForegroundColor Cyan
+$temp = Join-Path ([IO.Path]::GetTempPath()) "vcf-firewall-$([guid]::NewGuid())"
+$options = @{ WorkbookPath = $WorkbookPath; OutputFolder = $temp; IncludeSameSubnet = $IncludeSameSubnet }
+if ($PSBoundParameters.ContainsKey('CustomRulesPath')) { $options.CustomRulesPath = $CustomRulesPath }
+try { $overview = & (Join-Path $PSScriptRoot 'New-VcfFirewallOverview.ps1') @options 6>$null }
+finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
+
+$d = $Domain.ToLowerInvariant()
+$side = { param($Id) if ($Id -like "ip_${d}_vsan_pool_start*" -or $Id -eq 'esx vsan ip addresses') { 'vsan' } elseif ($Id -like "ip_${d}_witness|*" -or $Id -eq 'vsan witness ip address') { 'witness' } }   # the names are used with an address of your own
+$rules = @(for ($i = 0; $i -lt $overview.Rules.Count; $i++) {
+        $r = $overview.Rules[$i]; $from = & $side $r.SourceId; $to = & $side $r.DestinationId
+        if ($from -and $to) { [pscustomobject]@{ Number = $i + 1; From = $from; To = $to; Rule = $r } }
+    })
+if (-not $rules.Count) { throw "The overview has no vSAN rules between subnets for the domain $Domain. Is vSAN chosen in the workbook, and is the cluster stretched? For a cluster in one subnet, use -IncludeSameSubnet." }
+
+$endpoint = { param($Pattern, $Name) ($overview.Endpoints | Where-Object { $_.Id -like $Pattern -or $_.Id -eq $Name } | Select-Object -First 1).Address }
+if (-not $EsxHost) { $EsxHost = @(Expand-Address (& $endpoint "ip_${d}_esxi_hosts*|$Domain" 'esx management ip addresses')) }
+if (-not $EsxHost) { throw 'The workbook has no addresses of ESX hosts. Use -EsxHost.' }
+if (-not $PSBoundParameters.ContainsKey('WitnessHost')) { $WitnessHost = Expand-Address (& $endpoint "ip_${d}_witness|$Domain" 'vsan witness ip address') | Select-Object -First 1 }
+$hasWitnessRules = @($rules | Where-Object { 'witness' -in $_.From, $_.To }).Count -gt 0
+if ($hasWitnessRules -and -not $WitnessHost) { $warnings.Add('The rules of the witness are not tested, because there is no address of the witness. Use -WitnessHost.') }
+if (-not $hasWitnessRules -and $WitnessHost) { $warnings.Add('The workbook has no rules for a witness, so the witness is not tested. Is the stretched cluster set to Include?'); $WitnessHost = '' }
+
+if (-not $Credential) { $Credential = Get-Credential -UserName 'root' -Message 'SSH account for the ESX hosts' }
+if (-not $Credential) { throw 'An account for SSH is needed.' }
+if (-not $WitnessCredential) { $WitnessCredential = $Credential }
+
+try {
+    Write-Host 'Reading the hosts' -ForegroundColor Cyan
+    foreach ($address in @($EsxHost | Select-Object -Unique) + @($WitnessHost | Where-Object { $_ })) {
+        $isWitness = $address -eq $WitnessHost
+        $node = [pscustomobject]@{ Address = $address; Name = $address; IsWitness = $isWitness; Version = ''; Connection = $null; Ports = @(); Connections = @(); Firewall = $null; Problem = '' }
+        $nodes.Add($node)
+        $role = if ($isWitness) { 'the witness' } else { 'ESX host' }
+        try { $node.Connection = Connect-EsxHost $address $(if ($isWitness) { $WitnessCredential } else { $Credential }) $role }
+        catch { $node.Problem = "No SSH connection: $($_.Exception.Message)" }
+        if (-not $node.Connection) {
+            if (-not $node.Problem) { $node.Problem = 'No SSH connection.' }
+            $warnings.Add("$address`: $($node.Problem)"); Write-Host "  $address  $($node.Problem)" -ForegroundColor Red
+            continue
+        }
+        $output = @{}
+        foreach ($name in $InventoryCommands.Keys) { $output[$name] = Receive-Remote (Start-Remote $node $InventoryCommands[$name] 60) }
+        Read-EsxHost $node $output
+        if (-not @(Get-TrafficPort $node 'vsan').Count) { $node.Problem = 'No vmkernel port with vSAN traffic.'; $warnings.Add("$($node.Name): no vmkernel port with an IPv4 address carries vSAN traffic, so its vSAN rules are not tested.") }
+        if (-not $node.Firewall.Readable) { $warnings.Add("$($node.Name): the settings of the ESX firewall could not be read. A packet that does not arrive then gives Unknown, not Blocked.") }
+        foreach ($port in ($node.Ports | Where-Object { $_.Types.Count })) { Write-Host ('  {0}  {1}  {2}  {3}  MTU {4}' -f $node.Name, $port.Name, $port.Address, ($port.Types -join ', '), $port.Mtu) }
+        if ($isWitness -and @($node.Ports | Where-Object { $_.Types -contains 'witness' }).Count) { $warnings.Add("$($node.Name): the witness has a vmkernel port with the type 'witness'. That type belongs on the hosts of the cluster; the witness needs 'vsan'.") }
+    }
+
+    # Is the address that vSAN uses the one in the firewall request?
+    $expected = @{}
+    foreach ($r in $rules) { $expected[$r.From] = $r.Rule.SourceAddress -split "`n"; $expected[$r.To] = $r.Rule.DestinationAddress -split "`n" }
+    foreach ($node in $nodes) {
+        $used = @(if ($node.IsWitness) { @{ List = 'witness'; Ports = Get-TrafficPort $node 'witness' } } else { @{ List = 'vsan'; Ports = @(Get-TrafficPort $node 'vsan') + @(if ($WitnessHost) { Get-TrafficPort $node 'witness' }) } })
+        foreach ($port in @($used[0].Ports | Where-Object { $_ } | Sort-Object Name -Unique)) {
+            if ($expected.ContainsKey($used[0].List) -and (Test-AddressInList $port.Address $expected[$used[0].List]) -eq $false) {
+                $warnings.Add("$($node.Name): $($port.Name) uses $($port.Address) for $($port.Types -join ' and ') traffic. That address is not in the vSAN addresses of the workbook, so it is probably missing in the firewall request too.")
+            }
+        }
+    }
+
+    # One test per rule, direction, vmkernel port, protocol and port
+    $tests = New-Object System.Collections.Generic.List[object]; $skipped = @{}; $untestable = @{}
+    foreach ($r in $rules) {
+        if ('witness' -in $r.From, $r.To -and -not $WitnessHost) { continue }
+        $purpose = if ('witness' -in $r.From, $r.To) { 'witness' } else { 'vsan' }
+        $sources = @($nodes | Where-Object { $_.IsWitness -eq ($r.From -eq 'witness') }); $targets = @($nodes | Where-Object { $_.IsWitness -eq ($r.To -eq 'witness') })
+        $services = foreach ($protocol in ($r.Rule.Protocol -split ', ')) {
+            foreach ($port in ($r.Rule.Port -split ', ')) {
+                if ($protocol -eq 'ICMP' -and $port -like 'type 8*') { @{ Protocol = 'ICMP'; Port = 0 } }
+                elseif ($protocol -in 'TCP', 'UDP' -and $port -match '^\d+$') { @{ Protocol = $protocol; Port = [int]$port } }
+                elseif ($port -notlike 'type 0*') { $untestable[$r.Number] = @(@($untestable[$r.Number]) + "$protocol $port" | Where-Object { $_ }) }   # type 0 is the answer to type 8
+            }
+        }
+        foreach ($a in $sources) {
+            foreach ($b in $targets) {
+                if ($a -eq $b) { continue }
+                foreach ($from in (Get-TrafficPort $a $purpose)) {
+                    foreach ($to in (Get-TrafficPort $b $purpose)) {
+                        if (-not $IncludeSameSubnet -and (Test-SameSubnet $from $to)) { $skipped["$($from.Address)|$($to.Address)"] = $true; continue }
+                        foreach ($service in $services) {
+                            $size = if ($service.Protocol -eq 'ICMP' -and $from.Mtu -and $to.Mtu) { [math]::Min($from.Mtu, $to.Mtu) - 28 } else { 0 }
+                            $tests.Add([pscustomobject]@{
+                                    From = $from; To = $to; Protocol = $service.Protocol; Port = $service.Port; Size = $size; Rule = $r.Number; RuleStatus = $r.Rule.Status; Purpose = $r.Rule.Purpose
+                                    Sent = $false; Left = 0; Arrived = 0; Captured = $false; Answer = ''; SizeAnswer = ''; Result = ''; Evidence = ''
+                                })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    $pairs = @($tests | Group-Object { "$($_.From.Address)|$($_.To.Address)" })
+    $serviceText = { param($t) if ($t.Protocol -eq 'ICMP') { 'ping' } else { "$($t.Protocol) $($t.Port)" } }
+
+    Write-Host ''
+    Write-Host 'Plan' -ForegroundColor Cyan
+    foreach ($group in $pairs) { $t = $group.Group[0]; Write-Host "  $($t.From.Node.Name) $($t.From.Name) $($t.From.Address) -> $($t.To.Node.Name) $($t.To.Name) $($t.To.Address): $(@($group.Group | ForEach-Object { & $serviceText $_ }) -join ', ')" }
+    if ($skipped.Count) { Write-Host "  $($skipped.Count) pairs of addresses in one subnet are left out." }
+    foreach ($w in $warnings) { Write-Host "  [WARN] $w" -ForegroundColor Yellow }
+    $rounds = 1 + ($pairs | Group-Object { $_.Name.Split('|')[0] } | Measure-Object Count -Maximum).Maximum
+    Write-Host "  $($tests.Count) tests, at most $([math]::Ceiling(($ListenSeconds + ($rounds - 1) * ($RoundSeconds + 2)) / 60)) minute(s)."
+
+    $run = $tests.Count -gt 0 -and -not $PlanOnly
+    if (-not $tests.Count) { Write-Host '  There is nothing to test between these hosts.' -ForegroundColor Yellow }
+    elseif ($run -and -not $Force) { $run = (Read-Host 'Capture traffic and send the test packets? (y/N)') -match '^\s*(y|yes)\s*$' }
+    if (-not $run) { return [pscustomobject]@{ File = $null; Tests = $tests.ToArray(); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() } }
+
+    Write-Host ''
+    Write-Host "Listening to normal traffic for $ListenSeconds seconds" -ForegroundColor Cyan
+    Invoke-Capture $tests $ListenSeconds
+    foreach ($t in $tests) { Resolve-Test $t }
+    Write-Host "  $(@($tests | Where-Object { $_.Result }).Count) of $($tests.Count) tests are answered by normal traffic."
+
+    # In each round every source tests one destination, so a round is short and the destinations are spread
+    $round = 0
+    while ($true) {
+        $open = @($tests | Where-Object { -not $_.Result })
+        if (-not $open.Count) { break }
+        $round++
+        Write-Host "Test round $round, $($open.Count) tests to go" -ForegroundColor Cyan
+        $batch = @(foreach ($source in ($open | Group-Object { "$($_.From.Node.Address)|$($_.From.Name)" })) {
+                $targets = @($source.Group | Group-Object { $_.To.Address })
+                $targets[$round % $targets.Count].Group
+            })
+        Invoke-Capture $batch $RoundSeconds -Send
+        foreach ($t in $batch) { Resolve-Test $t; if (-not $t.Result) { Set-Result $t 'Unknown' 'The test gave no usable answer.' } }
+    }
+}
+finally {
+    foreach ($node in $nodes) { if ($node.Connection) { try { [void](Remove-SSHSession -SSHSession $node.Connection) } catch { Write-Verbose "Closing SSH: $($_.Exception.Message)" } } }
+}
+#endregion
+
+#region ---------- Report ----------
+$style = @{ Open = 5; Blocked = 7; Check = 6; Unknown = 6; 'Not tested' = 6 }
+$rank = @{ Blocked = 0; Check = 1; Unknown = 2; Open = 3 }
+$sorted = @($tests | Sort-Object { $rank[$_.Result] }, { $_.RuleStatus -ne 'Required' }, Rule, { $_.From.Node.Name }, { $_.To.Node.Name }, Port)
+$portText = { param($t) if ($t.Protocol -eq 'ICMP') { 'type 8 (ping)' } else { $t.Port } }
+
+$resultRows = New-Object System.Collections.Generic.List[object]
+$resultRows.Add(@('Result', 'Rule No.', 'Rule status', 'Source host', 'Source vmk', 'Source address', 'Destination host', 'Destination vmk', 'Destination address', 'Protocol', 'Port', 'Evidence', 'Purpose'))
+foreach ($t in $sorted) { $resultRows.Add(@(@{ Text = $t.Result; Style = $style[$t.Result] }, [int]$t.Rule, $t.RuleStatus, $t.From.Node.Name, $t.From.Name, $t.From.Address, $t.To.Node.Name, $t.To.Name, $t.To.Address, $t.Protocol, (& $portText $t), $t.Evidence, $t.Purpose)) }
+
+$blockedRows = New-Object System.Collections.Generic.List[object]
+$blockedRows.Add(@('Source address', 'Destination address', 'Protocol', 'Port', 'Rule No.', 'Rule status', 'Purpose', 'Change Request'))
+foreach ($t in ($sorted | Where-Object { $_.Result -eq 'Blocked' })) { $blockedRows.Add(@($t.From.Address, $t.To.Address, $t.Protocol, (& $portText $t), [int]$t.Rule, $t.RuleStatus, $t.Purpose, '')) }
+
+$ruleRows = New-Object System.Collections.Generic.List[object]
+$ruleRows.Add(@('Rule No.', 'Rule status', 'Source', 'Destination', 'Protocol', 'Port', 'Result', 'Open', 'Blocked', 'Check', 'Unknown', 'Not tested'))
+$ruleResults = foreach ($r in $rules) {
+    $mine = @($tests | Where-Object { $_.Rule -eq $r.Number })
+    $n = @{}; foreach ($name in $rank.Keys) { $n[$name] = @($mine | Where-Object { $_.Result -eq $name }).Count }
+    $result = if (-not $mine.Count) { 'Not tested' } else { 'Blocked', 'Check', 'Unknown', 'Open' | Where-Object { $n[$_] } | Select-Object -First 1 }
+    $ruleRows.Add(@([int]$r.Number, $r.Rule.Status, $r.Rule.Source, $r.Rule.Destination, $r.Rule.Protocol, $r.Rule.Port, @{ Text = $result; Style = $style[$result] }, [int]$n.Open, [int]$n.Blocked, [int]$n.Check, [int]$n.Unknown, $(if (-not $mine.Count) { 'All' } else { @($untestable[$r.Number]) -join ', ' })))
+    [pscustomobject]@{ Number = $r.Number; Status = $r.Rule.Status; Result = $result; NotTested = @($untestable[$r.Number] | Where-Object { $_ }) }
+}
+
+$hostRows = New-Object System.Collections.Generic.List[object]
+$hostRows.Add(@('Host', 'SSH address', 'Role', 'ESX version', 'vmk', 'Address', 'Netmask', 'MTU', 'vSAN traffic type', 'Problem'))
+foreach ($node in $nodes) {
+    $role = if ($node.IsWitness) { 'Witness' } else { 'ESX host' }
+    if (-not $node.Ports.Count) { $hostRows.Add(@($node.Name, $node.Address, $role, $node.Version, '', '', '', '', '', $node.Problem)) }
+    foreach ($port in $node.Ports) { $hostRows.Add(@($node.Name, $node.Address, $role, $node.Version, $port.Name, $port.Address, $port.Netmask, "$($port.Mtu)", ($port.Types -join ', '), $node.Problem)) }
+}
+
+$count = @{}; foreach ($name in $rank.Keys) { $count[$name] = @($tests | Where-Object { $_.Result -eq $name }).Count }
+$summary = New-Object System.Collections.Generic.List[object]
+$summary.Add(@(@{ Text = 'Test of the vSAN firewall rules'; Style = 3 }))
+$summary.Add(@('Workbook', (Split-Path $WorkbookPath -Leaf)))
+$summary.Add(@('Domain', $Domain))
+$summary.Add(@('Tested', "$(Get-Date -Format 'yyyy-MM-dd HH:mm') (Test-VcfFirewallPorts.ps1 $ScriptVersion)"))
+$summary.Add(@())
+$summary.Add(@(, @{ Text = 'Results'; Style = 4 }))
+foreach ($line in @(
+        , @('Open', 'The packet reached the destination, or there is a connection.')
+        , @('Blocked', 'The packet left the source and did not reach the destination. See the sheet Blocked.')
+        , @('Check', 'The packet arrived but the expected answer did not, or large packets do not get through. See Evidence.')
+        , @('Unknown', 'The test cannot tell. See Evidence.'))) { $summary.Add(@(@{ Text = $line[0]; Style = $style[$line[0]] }, [int]$count[$line[0]], $line[1])) }
+$summary.Add(@('Rules not tested', [int]@($ruleResults | Where-Object { $_.Result -eq 'Not tested' }).Count, 'See the sheet Rules.'))
+$summary.Add(@('Left out: same subnet', [int]$skipped.Count, 'Pairs of addresses in one subnet. No firewall sees that traffic.'))
+$summary.Add(@())
+$summary.Add(@(, @{ Text = 'Warnings'; Style = 4 }))
+if ($warnings.Count) { foreach ($w in $warnings) { $summary.Add(@($w)) } } else { $summary.Add(@('None')) }
+$summary.Add(@())
+$summary.Add(@(, @{ Text = 'How to read this report'; Style = 4 }))
+foreach ($text in @(
+        'Rule No. is the number in the overview of New-VcfFirewallOverview.ps1 for the same workbook and rules.'
+        'Blocked with rule status Check: the sources disagree on whether this port is needed. It does not have to be a problem.'
+        'The test shows what happens with one packet at one moment. It does not test load, timeouts or other firewalls after a failover.'
+        'When an address is translated (NAT) between the hosts, the packet is not recognised and the result is Blocked.'
+        'ICMP error messages (types 3 and 11) are not tested.')) { $summary.Add(@($text)) }
+
+if (-not (Test-Path -LiteralPath $OutputFolder)) { [void](New-Item -ItemType Directory -Path $OutputFolder) }
+$base = Join-Path (Resolve-Path -LiteralPath $OutputFolder).ProviderPath "$d-firewall-test-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+$file = "$base.xlsx"; $i = 1
+while (Test-Path -LiteralPath $file) { $i++; $file = "$base-$i.xlsx" }
+Write-Xlsx $file @(
+    @{ Name = 'Summary'; Rows = $summary; Widths = 34, 14, 100 }
+    @{ Name = 'Blocked'; HeaderRow = $true; Rows = $blockedRows; Widths = 20, 20, 10, 14, 10, 12, 40, 27 }
+    @{ Name = 'Results'; HeaderRow = $true; Rows = $resultRows; Widths = 11, 9, 12, 30, 10, 16, 30, 11, 16, 10, 14, 70, 36 }
+    @{ Name = 'Rules'; HeaderRow = $true; Rows = $ruleRows; Widths = 9, 12, 20, 20, 10, 24, 12, 8, 9, 8, 10, 30 }
+    @{ Name = 'Hosts'; HeaderRow = $true; Rows = $hostRows; Widths = 34, 18, 12, 12, 8, 16, 16, 8, 18, 60 }
+)
+
+Write-Host ''
+Write-Host "  $($count.Open) open, $($count.Blocked) blocked, $($count.Check) to check, $($count.Unknown) unknown."
+foreach ($t in ($sorted | Where-Object { $_.Result -eq 'Blocked' })) { Write-Host "  BLOCKED  $($t.From.Address) -> $($t.To.Address)  $(& $serviceText $t)" -ForegroundColor Red }
+Write-Host "  $file"
+[pscustomobject]@{ File = $file; Tests = $sorted; Rules = @($ruleResults); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() }
+#endregion

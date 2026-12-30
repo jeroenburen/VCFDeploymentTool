@@ -9,6 +9,8 @@
 
 `New-VcfFirewallOverview.ps1` reads the same workbook and generates an Excel overview of the firewall rules the environment needs. See [Firewall overview](#firewall-overview).
 
+`Test-VcfFirewallPorts.ps1` tests from the ESX hosts whether the firewall lets the vSAN and vSAN witness traffic through. See [Firewall port test](#firewall-port-test).
+
 `Start-VcfDeploymentTool.ps1` is a menu that asks what you want to do and starts the right script. You can also run each script on its own.
 
 ## Requirements
@@ -33,6 +35,9 @@ The menu asks only for the input the chosen task needs, shows the command line f
 
 # Build the firewall overview
 .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx
+
+# Show which vSAN ports would be tested, and between which hosts
+.\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -PlanOnly
 
 # All parameters
 Get-Help .\New-VcfDeploymentSpec.ps1 -Full
@@ -148,6 +153,50 @@ Put your own rules, corrections and addresses in `firewall\custom-firewall-rules
 
 > Broadcom's website has no documented API. The script uses the same address as the website, so it can stop working when Broadcom changes the site. The port list then stays as it is.
 
+## Firewall port test
+
+```powershell
+Install-Module Posh-SSH -Scope CurrentUser
+
+# Read the hosts and show the plan; nothing is sent
+.\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -PlanOnly
+
+# Run the test
+.\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx
+```
+
+The script tests the vSAN rules of the firewall overview between the availability zones, and between the hosts and the vSAN witness. It logs in to the hosts with SSH and captures packets on both ends. A port is open when the packet reaches the destination, so nothing has to listen there. Each direction is a separate test.
+
+You need:
+
+- SSH enabled on every ESX host and the witness, and an account that may log in, usually root. The script does not enable SSH.
+- TCP 22 from your computer to the hosts and the witness.
+- Permission from the network or security team: the test can look like a port scan.
+
+Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the port with the type `witness` when a host has one, and otherwise the vSAN port. The script warns when the address of that port is not in the workbook, because the firewall request is then wrong too.
+
+| Result | Meaning |
+|---|---|
+| Open | The packet reached the destination, or there is a connection |
+| Blocked | The packet left the source and did not reach the destination |
+| Check | The packet arrived, but the expected answer did not; or large packets do not get through |
+| Unknown | The test cannot tell, for example because the ESX firewall does not allow the port. The report says why |
+| Not tested | A host could not be reached or has no suitable vmkernel port |
+
+The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. The rule numbers are those of the firewall overview of the same workbook.
+
+The script changes no settings on the hosts and leaves no files there. It listens to normal vSAN traffic first and sends test packets only for what that does not answer: a connection attempt, a few small UDP packets or a ping.
+
+To try it on a cluster in one subnet, without a witness:
+
+```powershell
+.\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -EsxHost 192.0.2.11, 192.0.2.12 -WitnessHost '' -IncludeSameSubnet
+```
+
+> The commands were tried by hand on ESX 9.0.2 without a witness. The script itself is tested with simulated hosts, not yet against ESX 9.1 or a real witness.
+
+Only IPv4 is tested. The ESX management rules and the rules of the appliances are not tested. An address that is translated (NAT) between the hosts gives Blocked.
+
 ## Not supported yet
 
 For the JSON files:
@@ -169,7 +218,7 @@ Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -SkipPublisherCheck
 Invoke-Pester .\tests
 ```
 
-They do not cover the parts that connect to SDDC Manager, vCenter, the VCF Installer or hosts.
+They do not cover the parts that connect to SDDC Manager, vCenter or the VCF Installer. The firewall port test runs against simulated ESX hosts.
 
 ## License
 
