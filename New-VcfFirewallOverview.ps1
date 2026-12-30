@@ -47,6 +47,10 @@
 .PARAMETER ExcludeProduct
     Products to leave out, whatever the workbook says.
 
+.PARAMETER IncludeSameSubnet
+    Also lists the rules with all their addresses in one subnet, for example to test a cluster without a firewall
+    in between with Test-VcfFirewallPorts.ps1.
+
 .EXAMPLE
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx
 
@@ -54,8 +58,9 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.4 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.5 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
+    1.5  Hosts to witness: TCP 2233 and UDP 12321 are Required, TCP 12443 is added. -IncludeSameSubnet.
     1.4  Rules that stay within one subnet are left out. ESX management rules for the vSAN witness. Rules that are
          not in Broadcom's list, such as SFTP backup (additionalRules in the port list). The column with the ids of
          the rules is replaced by an empty column Change Request.
@@ -72,74 +77,17 @@ param(
     [string]$RulesPath,
     [string]$CustomRulesPath,
     [string[]]$IncludeProduct = @(),
-    [string[]]$ExcludeProduct = @()
+    [string[]]$ExcludeProduct = @(),
+    [switch]$IncludeSameSubnet
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.4'
-$MainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
-$RelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+$ScriptVersion = '1.5'
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 # The other side of the ESX management rules that also apply to a vSAN witness
 $WitnessPeers = 'vCenter Server Management IP address', 'Management Workstations', 'DNS Resolvers', 'NTP Server', 'Software Depot',
     'VCF Operations for Logs Management IP address', 'Microsoft Active Directory Domain Controllers', 'SNMP Management System'
-Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-
-#region ---------- Own rules and corrections ----------
-function Test-Fields($Object, [string[]]$Allowed, [string]$What) {
-    # A misspelled field would otherwise be ignored without a word.
-    foreach ($name in $Object.PSObject.Properties.Name) { if ($name -notin $Allowed) { throw "$What in the custom rules has an unknown field '$name'. Use: $($Allowed -join ', ')" } }
-}
-function Merge-CustomRules($Rules, [string]$Path) {
-    # Adds the custom file to the port list in memory. Returns the counts and the ids of corrections without a rule.
-    $custom = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).ProviderPath) | ConvertFrom-Json
-    $ruleFields = 'source', 'destination', 'ports', 'protocols', 'purpose', 'scope', 'condition', 'note'
-    Test-Fields $custom @('rules', 'corrections', 'endpoints') 'The top level'
-    $endpoints = @(if ($custom.endpoints) { $custom.endpoints.PSObject.Properties })
-    foreach ($p in $endpoints) {
-        Test-Fields $p.Value @('address', 'type', 'note') "Endpoint '$($p.Name)'"
-        $known = $Rules.endpoints.PSObject.Properties[$p.Name]
-        $type = if ($p.Value.type) { $p.Value.type } elseif ($known) { $known.Value.type } else { 'external' }
-        $entry = [ordered]@{ type = $type; address = @($p.Value.address | Where-Object { $_ }); note = $p.Value.note }
-        if ($known -and -not $entry.address.Count) { throw "Endpoint '$($p.Name)' in the custom rules has no address." }
-        $Rules.endpoints | Add-Member -NotePropertyName $p.Name -NotePropertyValue ([pscustomobject]$entry) -Force
-    }
-
-    $byId = @{}; foreach ($r in $Rules.rules) { $byId[$r.id] = $r }
-    $excluded = @{}; $unknown = @()
-    $corrections = @($custom.corrections | Where-Object { $_ })
-    foreach ($c in $corrections) {
-        Test-Fields $c (@('id', 'exclude', 'reason') + $ruleFields) "Correction '$($c.id)'"
-        if (-not $c.id) { throw 'A correction in the custom rules has no id.' }
-        $rule = $byId[$c.id]
-        if (-not $rule) { $unknown += $c.id; continue }
-        if ($c.exclude) { $excluded[$c.id] = $true; continue }
-        foreach ($p in $c.PSObject.Properties) {
-            if ($p.Name -notin $ruleFields) { continue }
-            $rule | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force
-            # The addresses of the rule belong to the endpoint it had
-            if ($p.Name -in 'source', 'destination') { $rule.PSObject.Properties.Remove("$($p.Name)AddressKeys") }
-        }
-    }
-
-    $n = 0
-    $own = @(foreach ($r in @($custom.rules | Where-Object { $_ })) {
-            $n++
-            Test-Fields $r (@('id', 'product') + $ruleFields) "Rule $n"
-            foreach ($field in 'source', 'destination', 'ports', 'protocols') { if (-not @($r.$field | Where-Object { $_ }).Count) { throw "Rule $n in the custom rules has no $field." } }
-            [pscustomobject]@{
-                id = $(if ($r.id) { $r.id } else { "own-$n" }); product = $(if ($r.product) { $r.product } else { 'Own rule' }); source = $r.source; destination = $r.destination
-                ports = @($r.ports); protocols = @($r.protocols); purpose = $r.purpose; scope = $(if ($r.scope) { $r.scope } else { 'network' }); condition = $r.condition; note = $r.note
-            }
-        })
-    $Rules.rules = @($Rules.rules | Where-Object { -not $excluded.ContainsKey($_.id) }) + $own
-    foreach ($r in $Rules.rules) {
-        foreach ($name in $r.source, $r.destination) { if (-not $Rules.endpoints.PSObject.Properties[$name]) { throw "Endpoint '$name' of rule $($r.id) is not in the port list. Add it to 'endpoints' in the custom rules." } }
-        foreach ($key in @($r.condition.allProducts) + @($r.condition.anyProducts)) { if ($key -and -not $Rules.workbook.productKeys.PSObject.Properties[$key]) { throw "Unknown product '$key' in the condition of rule $($r.id)." } }
-        foreach ($key in $r.condition.flags) { if (-not $Rules.workbook.flags.PSObject.Properties[$key]) { throw "Unknown flag '$key' in the condition of rule $($r.id)." } }
-    }
-    return [pscustomobject]@{ Rules = $own.Count; Corrections = $corrections.Count - $unknown.Count; Endpoints = $endpoints.Count; Unknown = $unknown }
-}
-#endregion
 
 #region ---------- Read the workbook ----------
 function Read-ZipXml([string]$EntryName) {
@@ -605,93 +553,6 @@ function Merge-Rows($Rows, [string]$Column) {
 }
 #endregion
 
-#region ---------- Write the .xlsx ----------
-function ConvertTo-CellText([string]$Text) {
-    $clean = $Text -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', ''
-    if ($clean.Length -gt 32767) { $clean = $clean.Substring(0, 32764) + '...' }   # Excel's limit for a cell
-    return [System.Security.SecurityElement]::Escape($clean)
-}
-function ConvertTo-ColumnName([int]$Number) { $name = ''; while ($Number -gt 0) { $Number--; $name = [string][char](65 + $Number % 26) + $name; $Number = [math]::Floor($Number / 26) }; return $name }
-
-function New-SheetXml($Sheet) {
-    # Rows are arrays of values. A value is text, a number or @{ Text; Style }. Styles are in $StylesXml.
-    $xml = New-Object System.Text.StringBuilder
-    [void]$xml.Append("<?xml version=""1.0"" encoding=""UTF-8"" standalone=""yes""?><worksheet xmlns=""$MainNs""><sheetPr><pageSetUpPr fitToPage=""1""/></sheetPr><sheetViews><sheetView showGridLines=""0"" workbookViewId=""0"">")
-    if ($Sheet.HeaderRow) { [void]$xml.Append("<pane ySplit=""1"" topLeftCell=""A2"" activePane=""bottomLeft"" state=""frozen""/>") }
-    [void]$xml.Append('</sheetView></sheetViews><cols>')
-    for ($i = 0; $i -lt $Sheet.Widths.Count; $i++) { [void]$xml.Append("<col min=""$($i + 1)"" max=""$($i + 1)"" width=""$($Sheet.Widths[$i])"" customWidth=""1""/>") }
-    [void]$xml.Append('</cols><sheetData>')
-    $r = 0
-    foreach ($row in $Sheet.Rows) {
-        $r++; $c = 0
-        [void]$xml.Append("<row r=""$r"">")
-        foreach ($value in $row) {
-            $c++
-            $style = if ($Sheet.HeaderRow -and $r -eq 1) { 2 } elseif ($Sheet.HeaderRow) { 1 } else { 0 }
-            if ($value -is [hashtable]) { $style = $value.Style; $value = $value.Text }
-            $ref = "$(ConvertTo-ColumnName $c)$r"
-            if ($value -is [int]) { [void]$xml.Append("<c r=""$ref"" s=""$style""><v>$value</v></c>") }
-            elseif ("$value" -ne '') { [void]$xml.Append("<c r=""$ref"" s=""$style"" t=""inlineStr""><is><t xml:space=""preserve"">$(ConvertTo-CellText $value)</t></is></c>") }
-            else { [void]$xml.Append("<c r=""$ref"" s=""$style""/>") }
-        }
-        [void]$xml.Append('</row>')
-    }
-    [void]$xml.Append('</sheetData>')
-    if ($Sheet.HeaderRow) { [void]$xml.Append("<autoFilter ref=""A1:$(ConvertTo-ColumnName $Sheet.Widths.Count)$r""/>") }
-    [void]$xml.Append('<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="8" orientation="landscape" fitToHeight="0"/></worksheet>')
-    return $xml.ToString()
-}
-
-# Cell styles: 0 text, 1 table cell, 2 table header, 3 title, 4 heading, 5 green, 6 yellow, 7 orange
-$StylesXml = @"
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="$MainNs">
-<fonts count="4"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="16"/><name val="Calibri"/></font><font><b/><sz val="12"/><name val="Calibri"/></font></fonts>
-<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F3A5F"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDEFDD"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2C4"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFAD9B8"/></patternFill></fill></fills>
-<borders count="2"><border/><border><left style="thin"><color rgb="FFD0D0D0"/></left><right style="thin"><color rgb="FFD0D0D0"/></right><top style="thin"><color rgb="FFD0D0D0"/></top><bottom style="thin"><color rgb="FFD0D0D0"/></bottom></border></borders>
-<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="8">
-<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>
-<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
-<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
-<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>
-</cellXfs></styleSheet>
-"@
-
-function Write-Xlsx([string]$Path, $Sheets) {
-    $types = ''; $list = ''; $rels = ''; $filters = ''; $files = [ordered]@{}
-    $n = 0
-    foreach ($sheet in $Sheets) {
-        $n++
-        $types += "<Override PartName=""/xl/worksheets/sheet$n.xml"" ContentType=""application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml""/>"
-        $list += "<sheet name=""$($sheet.Name)"" sheetId=""$n"" r:id=""rId$n""/>"
-        $rels += "<Relationship Id=""rId$n"" Type=""$RelNs/worksheet"" Target=""worksheets/sheet$n.xml""/>"
-        if ($sheet.HeaderRow) {
-            $filters += "<definedName name=""_xlnm._FilterDatabase"" localSheetId=""$($n - 1)"" hidden=""1"">'$($sheet.Name)'!`$A`$1:`$$(ConvertTo-ColumnName $sheet.Widths.Count)`$$($sheet.Rows.Count)</definedName>"
-            $filters += "<definedName name=""_xlnm.Print_Titles"" localSheetId=""$($n - 1)"">'$($sheet.Name)'!`$1:`$1</definedName>"
-        }
-        $files["xl/worksheets/sheet$n.xml"] = New-SheetXml $sheet
-    }
-    $head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-    $relType = 'http://schemas.openxmlformats.org/package/2006/relationships'
-    $files['[Content_Types].xml'] = "$head<Types xmlns=""http://schemas.openxmlformats.org/package/2006/content-types""><Default Extension=""rels"" ContentType=""application/vnd.openxmlformats-package.relationships+xml""/><Default Extension=""xml"" ContentType=""application/xml""/><Override PartName=""/xl/workbook.xml"" ContentType=""application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml""/><Override PartName=""/xl/styles.xml"" ContentType=""application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml""/>$types</Types>"
-    $files['_rels/.rels'] = "$head<Relationships xmlns=""$relType""><Relationship Id=""rId1"" Type=""$RelNs/officeDocument"" Target=""xl/workbook.xml""/></Relationships>"
-    $files['xl/workbook.xml'] = "$head<workbook xmlns=""$MainNs"" xmlns:r=""$RelNs""><sheets>$list</sheets><definedNames>$filters</definedNames></workbook>"
-    $files['xl/_rels/workbook.xml.rels'] = "$head<Relationships xmlns=""$relType"">$rels<Relationship Id=""rId$($n + 1)"" Type=""$RelNs/styles"" Target=""styles.xml""/></Relationships>"
-    $files['xl/styles.xml'] = $StylesXml
-    $zip = [System.IO.Compression.ZipFile]::Open($Path, 'Create')
-    try {
-        foreach ($file in $files.Keys) {
-            $writer = New-Object System.IO.StreamWriter($zip.CreateEntry($file).Open(), (New-Object System.Text.UTF8Encoding($false)))
-            try { $writer.Write($files[$file]) } finally { $writer.Dispose() }
-        }
-    }
-    finally { $zip.Dispose() }
-}
-#endregion
 
 #region ---------- Main ----------
 if (-not $RulesPath) { $RulesPath = Join-Path (Join-Path $PSScriptRoot 'firewall') 'vcf-9.1-firewall-rules.json' }
@@ -746,7 +607,7 @@ try {
                 if ($sftpPort -and $destination.Id -eq 'input_sftp_server|Shared' -and "$ports" -eq '22') { $ports = $sftpPort }
                 foreach ($protocol in $r.protocols) {
                     foreach ($port in $ports) {
-                        if ($same) { $sameSegment[($domain, $source.Id, $destination.Id, $protocol, $port -join '|')] = $true; continue }
+                        if ($same -and -not $IncludeSameSubnet) { $sameSegment[($domain, $source.Id, $destination.Id, $protocol, $port -join '|')] = $true; continue }
                         $entries.Add([pscustomobject]@{ Domain = $domain; Source = $source; Destination = $destination; Protocol = $protocol; Port = "$port"; Open = $condition.Open; Deployment = $condition.Deployment; Remarks = $remarks; Purpose = $r.purpose; Product = $r.product; RuleId = $r.id })
                     }
                 }

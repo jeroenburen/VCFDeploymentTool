@@ -169,6 +169,11 @@ Describe 'Rules within one subnet' {
         $result.SameSubnet | Should -BeGreaterThan 0
         ([xml](Read-Entry $result.File 'xl/worksheets/sheet1.xml')).DocumentElement.InnerText | Should -BeLike "*same subnet$($result.SameSubnet)Combinations*"
     }
+    It 'lists them with -IncludeSameSubnet' {
+        $result = Invoke-Overview -Parameters @{ IncludeSameSubnet = $true }
+        Find-Rule $result 'ESX vMotion' 'ESX vMotion' '8000' | Should -Not -BeNullOrEmpty
+        $result.SameSubnet | Should -Be 0
+    }
     It 'leaves out rules between components in one subnet' {
         $result = Invoke-Overview -Names @{ input_mgmt_az1_mgmt_vm_gateway_cidr = '192.0.2.1/27' }
         Find-Rule $result 'SDDC Manager' 'vCenter Server' '443' | Should -BeNullOrEmpty
@@ -212,9 +217,12 @@ Describe 'The vSAN witness' {
     It 'has the vSAN rules in both directions' {
         (Find-Rule $result 'vSAN Witness' 'ESX vSAN' '12321').Status | Should -Be 'Required'
         $rule = Find-Rule $result 'ESX vSAN' 'vSAN Witness' '12321'
-        $rule.Status | Should -Be 'Check'
+        $rule.Status | Should -Be 'Required'
         $rule.DestinationAddress | Should -Be '203.0.113.200'
-        Find-Rule $result 'ESX vSAN' 'vSAN Witness' '2233' | Should -Not -BeNullOrEmpty
+        (Find-Rule $result 'ESX vSAN' 'vSAN Witness' '2233').Status | Should -Be 'Required'
+    }
+    It 'asks for a check of the ports that the sources do not agree on' {
+        foreach ($port in '12345', '23451', '12443') { (Find-Rule $result 'ESX vSAN' 'vSAN Witness' $port).Status | Should -Be 'Check' }
     }
     It 'has the ESX management rules' {
         (Find-Rule $result 'vCenter Server' 'vSAN Witness' '443').Status | Should -Be 'Required'
