@@ -185,7 +185,7 @@ Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the 
 | Open | The packet reached the destination, or there is a connection |
 | Blocked | The packet left the source and did not reach the destination |
 | Check | The packet arrived, but the expected answer did not; or large packets do not get through |
-| Unknown | The test cannot tell, for example because the ESX firewall does not allow the port. The report says why |
+| Unknown | The test cannot tell, for example because the ESX firewall of the source does not allow the port. The report says why |
 | Not tested | A host could not be reached or has no suitable vmkernel port |
 
 The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. The `.log` file with the same name has the output of the hosts, for when a result looks wrong. With a workbook, the rule numbers are those of its firewall overview.

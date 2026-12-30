@@ -52,7 +52,7 @@ BeforeAll {
         $arrives = -not $blocked -and -not $hostDrop
         $listens = $Protocol -ne 'TCP' -or @($target.Listen | Where-Object { $_[0] -eq 'tcp' -and $_[1] -eq $Port }).Count
         $back = $arrives -and $w.NoReply -notcontains "$From>$To" -and $w.Silent -notcontains $To
-        $w.Packets.Add(@{ From = $From; To = $To; Protocol = $Protocol; Port = $Port; Left = $From -notin $w.WrongPort; Arrives = $arrives; Back = $back; Listens = $listens; Silent = $w.Silent -contains $To })
+        $w.Packets.Add(@{ From = $From; To = $To; Protocol = $Protocol; Port = $Port; Left = $From -notin $w.WrongPort; Arrives = $arrives; Back = $back; Listens = $listens; Silent = $w.Silent -contains $To; AtSwitch = -not $blocked })
         if (-not $back) { return 'none' }
         if ($listens) { return 'ok' }
         return 'refused'
@@ -82,12 +82,21 @@ BeforeAll {
             '^esxcli network firewall ruleset list' { return "Name   Enabled  Enable/Disable configurable  Allowed IP configurable`n-----  -------  ---------------------------  -----------------------`n" + (@('rdt', 'cmmds', 'vsanmgmt' | ForEach-Object { "{0,-9}  {1,7}                         true                     true" -f $_, $(if ($_ -in $Node.ClosedSets) { 'false' } else { 'true' }) }) -join "`n") }
             '^esxcli network firewall ruleset rule list' {
                 $rows = foreach ($direction in 'Inbound ', 'Outbound') {
+                    "vsanmgmt                       $direction   TCP       Dst              8080      8080"
                     foreach ($port in 2233, 12443, 1564, 1565, 5201) { "rdt                            $direction   TCP       Dst              $port      $port" }
                     foreach ($port in 12345, 23451, 12321, 5201) { "cmmds                          $direction   UDP       Dst             $port     $port" }
                 }
                 return "Ruleset  Direction  Protocol  Port Type  Port Begin  Port End`n-------  ---------  --------  ---------  ----------  --------`n$($rows -join "`n")`n"
             }
             '^esxcli network firewall ruleset allowedip list' { return "Ruleset  Allowed IP Addresses`n-------  --------------------`nrdt                            $($Node.AllowedIp)`ncmmds                          $($Node.AllowedIp)`n" }
+            '^\(r=\$\(pktcap-uw' {
+                return (@(foreach ($m in [regex]::Matches($Command, 'pktcap-uw --vmk (\S+) --dir 1 --srcip (\S+) --dst(udp)?port (\d+) -c 1 ')) {
+                            $ip = ($Node.Ports | Where-Object { $_.Vmk -eq $m.Groups[1].Value }).Ip; $from = $m.Groups[2].Value; $port = $m.Groups[4].Value
+                            $protocol = if ($m.Groups[3].Success) { 'UDP' } else { 'TCP' }
+                            $seen = @($w.Packets | Where-Object { $_.AtSwitch -and $_.From -eq $from -and $_.To -eq $ip -and $_.Protocol -eq $protocol -and $_.Port -eq $port }).Count
+                            "@@ $protocol $port $from The name of the vmk is $($m.Groups[1].Value). The session filter source IP address is $from. The session filter destination $protocol port is $port. No server port specifed, select 63857 as the port. Listen on port 63857. Accept... $(if ($seen) { '07:24:44.539647[1] Captured at PortOutput point, TSO not enabled, length 74. Dumped 1 packet to console, dropped 0 packets. Done.' } else { 'running' }) "
+                        }) -join "`n")
+            }
             '^tcpdump-uw .*-i (vmk\d+)' {
                 $vmk = $Matches[1]; $ip = ($Node.Ports | Where-Object { $_.Vmk -eq $vmk }).Ip; $lines = @()
                 $all = $w.Packets.ToArray() + @(foreach ($t in $w.Traffic) { 1..5 | ForEach-Object { @{ From = $t[0]; To = $t[1]; Protocol = 'UDP'; Port = $t[2]; Left = $true; Arrives = -not @($w.Blocked | Where-Object { "$($t[0])>$($t[1]) UDP $($t[2])" -like $_ }).Count } } })
@@ -135,7 +144,7 @@ BeforeAll {
             $Global:World.Commands.Add($text)
             # A capture gives its output at the end, a test sends its packets at the start
             $command = [pscustomobject]@{ Node = $this.Node; Text = $text; CommandTimeout = $null; Output = $null }
-            $command | Add-Member ScriptMethod BeginExecute { if ($this.Text -notlike 'tcpdump*') { $this.Output = Get-SimOutput $this.Node $this.Text }; return 'waiting' }
+            $command | Add-Member ScriptMethod BeginExecute { if ($this.Text -notmatch '^tcpdump|^\(r=\$\(pktcap') { $this.Output = Get-SimOutput $this.Node $this.Text }; return 'waiting' }
             $command | Add-Member ScriptMethod EndExecute { param($wait) if ($null -eq $this.Output) { $this.Output = Get-SimOutput $this.Node $this.Text }; return $this.Output }
             $command | Add-Member ScriptMethod Dispose { }
             return $command
@@ -217,7 +226,7 @@ Describe 'Results' {
         $wrong = Get-Test $r $A $W TCP 2233
         $wrong.Result | Should -Be 'Unknown'; $wrong.Evidence | Should -BeLike '*did not leave through vmk2*'
         $closed = Get-Test $r $W $B TCP 2233
-        $closed.Result | Should -Be 'Unknown'; $closed.Evidence | Should -BeLike '*ESX firewall of esx-01b.example.com does not allow*'
+        $closed.Result | Should -Be 'Open'; $closed.Evidence | Should -BeLike '*ESX firewall of esx-01b.example.com does not allow*'
         $back = Get-Test $r $B $W TCP 2233
         $back.Result | Should -Be 'Check'; $back.Evidence | Should -BeLike '*way back*'
     }
@@ -247,7 +256,28 @@ Describe 'Results' {
         $World.Nodes['192.0.2.101'].AllowedIp = '198.51.100.64/26, 192.0.2.5'
         $r = Invoke-PortTest
         (Get-Test $r $B $A TCP 2233).Result | Should -Be 'Blocked'
-        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Unknown'
+        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Blocked'
+        # Only the address that is not allowed needs the second capture
+        $World.Commands -like "*pktcap-uw*--srcip $W --dstport 2233 *" | Should -Not -BeNullOrEmpty
+        $World.Commands -like "*pktcap-uw*--srcip $B --dstport 2233 *" | Should -BeNullOrEmpty
+    }
+    It 'captures in front of an ESX firewall that does not allow the port' {
+        New-World
+        $World.Nodes['192.0.2.101'].ClosedSets = @('rdt', 'cmmds')
+        $World.Blocked = "$B>$A TCP 1564", "$W>$A UDP 12345", "$A>$W UDP 12345"
+        $r = Invoke-PortTest
+        (Get-Test $r $B $A TCP 1564).Result | Should -Be 'Blocked'
+        (Get-Test $r $W $A UDP 12345).Result | Should -Be 'Blocked'
+        (Get-Test $r $W $A UDP 23451).Result | Should -Be 'Open'
+        (Get-Test $r $B $A TCP 1565).Result | Should -Be 'Open'
+        # The firewall of the source can also be the cause
+        $own = Get-Test $r $A $W UDP 12345
+        $own.Result | Should -Be 'Unknown'; $own.Evidence | Should -BeLike '*(outbound)*'
+
+        New-World
+        $World.Nodes['192.0.2.101'].ClosedSets = @('rdt'); $World.Nodes['192.0.2.101'].Garbled = @('*pktcap-uw*')
+        $r = Invoke-PortTest
+        (Get-Test $r $B $A TCP 1564).Result | Should -Be 'Unknown'
     }
     It 'gives Unknown when <What> does not work' -TestCases @(@{ What = 'the capture'; Command = 'tcpdump*' }, @{ What = 'reading the ESX firewall'; Command = 'esxcli network firewall ruleset list' }) {
         param($Command)
@@ -255,7 +285,7 @@ Describe 'Results' {
         $World.Blocked = '* TCP 2233'
         $World.Nodes['203.0.113.200'].Garbled = @($Command)
         $r = Invoke-PortTest
-        (Get-Test $r $A $W TCP 2233).Result | Should -Be 'Unknown'
+        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Unknown'
         (Get-Test $r $A $B TCP 2233).Result | Should -Be 'Blocked'
     }
 }

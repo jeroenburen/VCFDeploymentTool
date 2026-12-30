@@ -93,8 +93,9 @@
     Tries the script on a cluster in one subnet, without a witness.
 
 .NOTES
-    Version 1.1
+    Version 1.2
 
+    1.2  Also tests ports that the ESX firewall of the destination does not allow, with a capture in front of that firewall.
     1.1  TCP is judged by the captured answer instead of the text of nc. Writes a log. Reports data that a host did not give.
     1.0  First version.
 #>
@@ -116,7 +117,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.1'
+$ScriptVersion = '1.2'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
@@ -303,6 +304,28 @@ function ConvertFrom-Capture([string]$Text, [string]$Vmk) {
     return [pscustomobject]@{ Seen = $seen; Complete = $complete }
 }
 
+function Get-SwitchCaptureCommand([string]$Vmk, $Tests, [int]$Seconds) {
+    # Captures where the virtual switch hands the packet to the vmkernel port, before the ESX firewall. One filter takes one
+    # port, so every test has its own capture. It stops at the first packet. Without a packet it ends after the given time;
+    # "running" then shows that it did not stop earlier. Every line of output starts with @@.
+    $parts = foreach ($t in $Tests) {
+        $option = if ($t.Protocol -eq 'UDP') { '--dstudpport' } else { '--dstport' }
+        "(r=`$(pktcap-uw --vmk $Vmk --dir 1 --srcip $($t.From.Address) $option $($t.Port) -c 1 2>&1 & p=`$!; trap 'kill `$p 2>/dev/null' HUP TERM; sleep $Seconds; kill -INT `$p 2>/dev/null && echo running; sleep 1; kill `$p 2>/dev/null; wait `$p 2>/dev/null); echo ""@@ `$(echo ""$($t.Protocol) $($t.Port) $($t.From.Address) `$r"" | tr '\n' ' ')"") &"
+    }
+    return "$($parts -join ' ') wait"
+}
+function ConvertFrom-SwitchCapture([string]$Text) {
+    # "protocol|source|port" with Seen, or $false when the capture ran until the end without a packet. No entry when it did not work.
+    $found = @{}
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -notmatch '^@@ (\w+) (\d+) (\S+) (.*)$') { continue }
+        $key = "$($Matches[1])|$($Matches[3])|$($Matches[2])"; $port = $Matches[2]; $rest = $Matches[4]
+        if ($rest -match 'Captured at ') { $found[$key] = $true }
+        elseif ($rest -match "session filter destination \D*\b$port\b" -and $rest -match 'Listen on port' -and $rest -match '\brunning\b') { $found[$key] = $false }
+    }
+    return $found
+}
+
 function Get-ProbeCommand($Tests) {
     # All tests from one vmkernel port to one address, at the same time. Every line of output starts with @@.
     $parts = foreach ($t in $Tests) {
@@ -332,8 +355,14 @@ function Invoke-Capture($Tests, [int]$Seconds, [switch]$Send) {
         $numbers = @($mine | Where-Object { $_.Protocol -ne 'ICMP' } | ForEach-Object { $_.Port } | Sort-Object -Unique)
         $jobs.Add([pscustomobject]@{ Key = $group.Name; Vmk = $port.Name; Job = Start-Remote $port.Node (Get-CaptureCommand $port.Name $peers $numbers $Seconds) ($Seconds + 30) })
     }
-    $late = $false
+    $late = $false; $switchJobs = @()
     if ($Send) {
+        # tcpdump-uw does not see a packet that the ESX firewall of the destination drops
+        $closed = @($Tests | Where-Object { $_.Protocol -ne 'ICMP' -and -not (Test-EsxFirewall $_.To.Node.Firewall 'Inbound' $_.Protocol $_.Port $_.From.Address) })
+        $switchJobs = @(foreach ($group in ($closed | Group-Object { "$($_.To.Node.Address)|$($_.To.Name)" })) {
+                $to = $group.Group[0].To
+                [pscustomobject]@{ Tests = $group.Group; Job = Start-Remote $to.Node (Get-SwitchCaptureCommand $to.Name $group.Group $Seconds) ($Seconds + 30) }
+            })
         Start-Sleep -Seconds $ProbeStart
         $probes = @(foreach ($group in ($Tests | Group-Object { "$($_.From.Node.Address)|$($_.From.Name)|$($_.To.Address)" })) {
                 [pscustomobject]@{ Tests = $group.Group; Job = Start-Remote $group.Group[0].From.Node (Get-ProbeCommand $group.Group) 30 }
@@ -350,6 +379,13 @@ function Invoke-Capture($Tests, [int]$Seconds, [switch]$Send) {
         $late = $watch.Elapsed.TotalSeconds -gt $Seconds - 1
     }
     foreach ($j in $jobs) { $captures[$j.Key] = ConvertFrom-Capture (Receive-Remote $j.Job) $j.Vmk }
+    foreach ($j in $switchJobs) {
+        $found = ConvertFrom-SwitchCapture (Receive-Remote $j.Job)
+        foreach ($t in $j.Tests) {
+            $value = $found["$($t.Protocol)|$($t.From.Address)|$($t.Port)"]
+            $t.AtSwitch = $value -eq $true; $t.SwitchCaptured = $null -ne $value -and -not $late
+        }
+    }
     foreach ($t in $Tests) {
         $key = "$($t.Protocol)|$($t.From.Address)|$($t.To.Address)|$($t.Port)"
         $source = $captures["$($t.From.Node.Address)|$($t.From.Name)"]; $target = $captures["$($t.To.Node.Address)|$($t.To.Name)"]
@@ -392,13 +428,17 @@ function Resolve-Test($Test) {
         }
         return
     }
+    if ($t.AtSwitch) {
+        Set-Result $t 'Open' "The packet arrives at the destination host. The ESX firewall of $($t.To.Node.Name) does not allow this port (inbound), so the host itself drops it.$(if (-not $t.Left) { " It did not leave through $route`: check the routes of the source." })"
+        return
+    }
     # From here on the packet did not arrive. Several packets of normal UDP traffic say as much as a test packet.
     if (-not $t.Sent -and -not ($t.Protocol -eq 'UDP' -and $t.Left -ge 3 -and $t.Captured)) { return }
     if (-not $t.Captured) { Set-Result $t 'Unknown' 'The capture on the source or the destination did not work, or packets were lost in it.'; return }
     if (-not $t.Left) { Set-Result $t 'Unknown' "The test packet did not leave through $route. Check the routes of the source."; return }
     foreach ($side in @(@{ Node = $t.From.Node; Direction = 'Outbound'; Peer = $t.To.Address }, @{ Node = $t.To.Node; Direction = 'Inbound'; Peer = $t.From.Address })) {
         $allowed = Test-EsxFirewall $side.Node.Firewall $side.Direction $t.Protocol $t.Port $side.Peer
-        if ($allowed) { continue }
+        if ($allowed -or ($side.Direction -eq 'Inbound' -and $t.SwitchCaptured)) { continue }   # the second capture is in front of the inbound firewall
         $reason = if ($null -eq $allowed) { 'could not be read' } else { "does not allow this port ($($side.Direction.ToLowerInvariant()))" }
         Set-Result $t 'Unknown' "The packet did not arrive, but the ESX firewall of $($side.Node.Name) $reason, so it can be the cause."
         return
@@ -546,7 +586,7 @@ try {
                             $size = if ($service.Protocol -eq 'ICMP' -and $from.Mtu -and $to.Mtu) { [math]::Min($from.Mtu, $to.Mtu) - 28 } else { 0 }
                             $tests.Add([pscustomobject]@{
                                     From = $from; To = $to; Protocol = $service.Protocol; Port = $service.Port; Size = $size; Rule = $r.Number; RuleStatus = $r.Rule.Status; Purpose = $r.Rule.Purpose
-                                    Sent = $false; Left = 0; Arrived = 0; Captured = $false; Accepted = 0; AcceptLeft = 0; Refused = 0; Answer = ''; SizeAnswer = ''; Result = ''; Evidence = ''
+                                    Sent = $false; Left = 0; Arrived = 0; Captured = $false; Accepted = 0; AcceptLeft = 0; Refused = 0; AtSwitch = $false; SwitchCaptured = $false; Answer = ''; SizeAnswer = ''; Result = ''; Evidence = ''
                                 })
                         }
                     }
@@ -583,9 +623,10 @@ try {
         if (-not $open.Count) { break }
         $round++
         Write-Host "Test round $round, $($open.Count) tests to go" -ForegroundColor Cyan
+        $index = 0
         $batch = @(foreach ($source in ($open | Group-Object { "$($_.From.Node.Address)|$($_.From.Name)" })) {
                 $targets = @($source.Group | Group-Object { $_.To.Address })
-                $targets[$round % $targets.Count].Group
+                $targets[($round + $index++) % $targets.Count].Group
             })
         Invoke-Capture $batch $RoundSeconds -Send
         foreach ($t in $batch) { Resolve-Test $t; if (-not $t.Result) { Set-Result $t 'Unknown' 'The test gave no usable answer.' } }
@@ -639,7 +680,7 @@ $summary.Add(@('Log with the output of the hosts', (Split-Path $logFile -Leaf)))
 $summary.Add(@())
 $summary.Add(@(, @{ Text = 'Results'; Style = 4 }))
 foreach ($line in @(
-        , @('Open', 'The packet reached the destination, or there is a connection.')
+        , @('Open', 'The packet reached the destination, or there is a connection. The ESX firewall of the destination can still drop it; see Evidence.')
         , @('Blocked', 'The packet left the source and did not reach the destination. See the sheet Blocked.')
         , @('Check', 'The packet arrived but the expected answer did not, or large packets do not get through. See Evidence.')
         , @('Unknown', 'The test cannot tell. See Evidence.'))) { $summary.Add(@(@{ Text = $line[0]; Style = $style[$line[0]] }, [int]$count[$line[0]], $line[1])) }
