@@ -17,7 +17,7 @@ BeforeAll {
     }
 
     function New-Node([string]$Name, [hashtable[]]$Ports) {
-        @{ Name = $Name; Ports = $Ports; Connections = @(); Listen = @(@('tcp', 2233), @('udp', 12321)); ClosedSets = @(); AllowedIp = 'All'; Garbled = @() }
+        @{ Name = $Name; Ports = $Ports; Connections = @(); Listen = @(@('tcp', 2233), @('udp', 12321)); ClosedSets = @(); AllowedIp = 'All'; Garbled = @(); Empty = @() }
     }
     function New-World {
         # The network: which flows are blocked, and what every host is like. Tests change it before the run.
@@ -30,6 +30,8 @@ BeforeAll {
             Blocked   = @()      # 'source>destination protocol port', with wildcards
             WrongPort = @()      # sources whose packets leave through another vmkernel port
             NoReply   = @()      # the way back is blocked
+            Silent    = @()      # addresses where services do not answer
+            NcText    = $true    # false: nc gives no useful text
             Traffic   = @()      # normal UDP traffic: source, destination, port
             PathMtu   = 9000
             BadLogin  = @(); Offline = @()
@@ -48,13 +50,16 @@ BeforeAll {
         $set = if ($Protocol -eq 'UDP') { 'cmmds' } else { 'rdt' }
         $hostDrop = $Protocol -ne 'ICMP' -and $target.ClosedSets -contains $set
         $arrives = -not $blocked -and -not $hostDrop
-        $w.Packets.Add(@{ From = $From; To = $To; Protocol = $Protocol; Port = $Port; Left = $From -notin $w.WrongPort; Arrives = $arrives })
-        if (-not $arrives -or $w.NoReply -contains "$From>$To") { return 'none' }
-        if ($Protocol -ne 'TCP' -or @($target.Listen | Where-Object { $_[0] -eq 'tcp' -and $_[1] -eq $Port }).Count) { return 'ok' }
+        $listens = $Protocol -ne 'TCP' -or @($target.Listen | Where-Object { $_[0] -eq 'tcp' -and $_[1] -eq $Port }).Count
+        $back = $arrives -and $w.NoReply -notcontains "$From>$To" -and $w.Silent -notcontains $To
+        $w.Packets.Add(@{ From = $From; To = $To; Protocol = $Protocol; Port = $Port; Left = $From -notin $w.WrongPort; Arrives = $arrives; Back = $back; Listens = $listens; Silent = $w.Silent -contains $To })
+        if (-not $back) { return 'none' }
+        if ($listens) { return 'ok' }
         return 'refused'
     }
     function Global:Get-SimOutput($Node, [string]$Command) {
         $w = $Global:World
+        if ($Node.Empty -contains $Command) { return '' }
         foreach ($g in $Node.Garbled) { if ($Command -like $g) { return "Unknown command or namespace`n" } }
         switch -Regex ($Command) {
             '^esxcli system hostname get' { return "   Domain Name: example.com`n   Fully Qualified Domain Name: $($Node.Name).example.com`n   Host Name: $($Node.Name)`n" }
@@ -87,9 +92,13 @@ BeforeAll {
                 $vmk = $Matches[1]; $ip = ($Node.Ports | Where-Object { $_.Vmk -eq $vmk }).Ip; $lines = @()
                 $all = $w.Packets.ToArray() + @(foreach ($t in $w.Traffic) { 1..5 | ForEach-Object { @{ From = $t[0]; To = $t[1]; Protocol = 'UDP'; Port = $t[2]; Left = $true; Arrives = -not @($w.Blocked | Where-Object { "$($t[0])>$($t[1]) UDP $($t[2])" -like $_ }).Count } } })
                 foreach ($p in $all) {
+                    # The answer to a TCP packet: at the destination when it leaves, at the source when it comes back
+                    if ($p.Protocol -eq 'TCP' -and (($p.From -eq $ip -and $p.Back) -or ($p.To -eq $ip -and $p.Arrives -and -not $p.Silent))) {
+                        $lines += "06:45:51.401700 IP $($p.To).$($p.Port) > $($p.From).60247: Flags [$(if ($p.Listens) { 'S.E' } else { 'R.' })], seq 1, ack 2, win 65535, length 0"
+                    }
                     if (-not (($p.From -eq $ip -and $p.Left) -or ($p.To -eq $ip -and $p.Arrives))) { continue }
                     $lines += switch ($p.Protocol) {
-                        'TCP' { "06:45:51.401634 IP $($p.From).60247 > $($p.To).$($p.Port): Flags [SEW], seq 3007080021, win 65535, options [mss 7960], length 0"; "06:45:51.401700 IP $($p.To).$($p.Port) > $($p.From).60247: Flags [S.E], seq 1, ack 2, win 65535, length 0" }
+                        'TCP' { "06:45:51.401634 IP $($p.From).60247 > $($p.To).$($p.Port): Flags [SEW], seq 3007080021, win 65535, options [mss 7960], length 0" }
                         'UDP' { "06:45:59.127813 IP $($p.From).52915 > $($p.To).$($p.Port): UDP, length 5" }
                         'ICMP' { "06:45:59.127813 IP $($p.From) > $($p.To): ICMP echo request, id 1, seq 0, length 64" }
                     }
@@ -111,6 +120,7 @@ BeforeAll {
                         $ok = (Send-SimPacket $from $m.Groups[4].Value 'ICMP' 0) -eq 'ok' -and [int]('0' + $m.Groups[3].Value) + 28 -le $w.PathMtu
                         "@@ $(if ($m.Groups[2].Success) { 'SIZE' } else { 'PING' }) 0 3 packets transmitted, $(if ($ok) { 3 } else { 0 }) packets received, $(if ($ok) { 0 } else { 100 })% packet loss"
                     })
+                if (-not $w.NcText) { $answer = $answer -replace '^(@@ TCP \d+).*', '$1 ' }
                 return ($answer -join "`n")
             }
         }
@@ -210,6 +220,26 @@ Describe 'Results' {
         $closed.Result | Should -Be 'Unknown'; $closed.Evidence | Should -BeLike '*ESX firewall of esx-01b.example.com does not allow*'
         $back = Get-Test $r $B $W TCP 2233
         $back.Result | Should -Be 'Check'; $back.Evidence | Should -BeLike '*way back*'
+    }
+    It 'judges TCP by the packets, whatever nc says' {
+        New-World
+        $World.NcText = $false
+        $World.Silent = @($B)
+        $r = Invoke-PortTest
+        (Get-Test $r $A $W TCP 2233).Evidence | Should -BeLike '*accepted the connection*'
+        (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*Nothing listens there*'
+        $silent = Get-Test $r $A $B TCP 2233
+        $silent.Result | Should -Be 'Check'; $silent.Evidence | Should -BeLike '*does not answer*'
+    }
+    It 'does not say that nothing listens when the connections of the host could not be read' {
+        New-World
+        $World.Nodes['203.0.113.200'].Empty = @('esxcli network ip connection list')
+        $r = Invoke-PortTest
+        (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*could not be read*'
+        $r.Warnings | Should -BeLike "203.0.113.200: no output from 'esxcli network ip connection list'*"
+        @($World.Commands -eq 'esxcli network ip connection list').Count | Should -Be 4 -Because 'it tries that host twice'
+        $log = Get-Content $r.Log -Raw
+        $log | Should -BeLike '*esxcli vsan network list*VmkNic Name: vmk2*'
     }
     It 'takes the addresses that the ESX firewall allows into account' {
         New-World

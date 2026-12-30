@@ -188,7 +188,7 @@ Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the 
 | Unknown | The test cannot tell, for example because the ESX firewall does not allow the port. The report says why |
 | Not tested | A host could not be reached or has no suitable vmkernel port |
 
-The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. With a workbook, the rule numbers are those of its firewall overview.
+The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. The `.log` file with the same name has the output of the hosts, for when a result looks wrong. With a workbook, the rule numbers are those of its firewall overview.
 
 The script changes no settings on the hosts and leaves no files there. It listens to normal vSAN traffic first and sends test packets only for what that does not answer: a connection attempt, a few small UDP packets or a ping.
 
@@ -198,7 +198,7 @@ To try it on a cluster in one subnet, without a witness:
 .\Test-VcfFirewallPorts.ps1 -EsxHost 192.0.2.11, 192.0.2.12 -IncludeSameSubnet
 ```
 
-> The commands were tried by hand on ESX 9.0.2 without a witness. The script itself is tested with simulated hosts, not yet against ESX 9.1 or a real witness.
+> Tried on ESX 9.0.2 between two hosts in one subnet. Not yet tried against ESX 9.1, a real witness or a cluster behind a firewall.
 
 Only IPv4 is tested. The ESX management rules and the rules of the appliances are not tested. An address that is translated (NAT) between the hosts gives Blocked.
 
