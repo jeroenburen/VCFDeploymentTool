@@ -58,8 +58,9 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.5 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.6 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
+    1.6  Returns the names of vCenter, NSX and VCF Operations for Test-VcfHostConnectivity.ps1. The overview is the same.
     1.5  Hosts to witness: TCP 2233 and UDP 12321 are Required, TCP 12443 is added. -IncludeSameSubnet.
     1.4  Rules that stay within one subnet are left out. ESX management rules for the vSAN witness. Rules that are
          not in Broadcom's list, such as SFTP backup (additionalRules in the port list). The column with the ids of
@@ -82,7 +83,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.5'
+$ScriptVersion = '1.6'
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 # The other side of the ESX management rules that also apply to a vSAN witness
@@ -454,6 +455,18 @@ function Resolve-Endpoint([string]$Name, [string]$Domain, $Override) {
 }
 function Get-KeyLabel([string]$Key) { return (($Key -replace '^(input_|ip_|fqdn_|subnet_)+', '') -replace '_ip$', '' -replace '_', ' ') }
 
+function Get-Servers {
+    # The appliances that every host has to find, for Test-VcfHostConnectivity.ps1, and the DNS servers. Read directly, so
+    # a cell that is not there gives no warning in the overview. Address is empty when the workbook has only the name.
+    $value = { param($Key) Get-InputNames $Key | ForEach-Object { Get-Name $_ } | Select-Object -First 1 }
+    $parts = [ordered]@{ vc = 'vCenter'; nsxt_vip = 'NSX Manager VIP'; nsxt_mgra = 'NSX Manager A'; nsxt_mgrb = 'NSX Manager B'; nsxt_mgrc = 'NSX Manager C' }
+    $list = @(foreach ($d in @('mgmt') + @(if ($Script:HasWorkload) { 'wld' })) { foreach ($part in $parts.Keys) { @{ Key = "${d}_$part"; Role = $parts[$part]; Domain = $d } } })
+    $parts = [ordered]@{ vip = 'VCF Operations VIP'; nodea = 'VCF Operations node A'; nodeb = 'VCF Operations node B'; nodec = 'VCF Operations node C' }
+    $list += @(foreach ($part in $parts.Keys) { @{ Key = "ops_$part"; Role = $parts[$part]; Domain = 'shared' } })
+    foreach ($x in $list) { [pscustomobject]@{ Role = $x.Role; Domain = $x.Domain; Name = & $value "fqdn_$($x.Key)"; Address = & $value "ip_$($x.Key)"; Optional = [bool](Test-OptionalKey "ip_$($x.Key)"); Cell = Get-KeyCell "fqdn_$($x.Key)" } }
+    foreach ($n in 1, 2) { $address = & $value "ip_dns$n"; if ($address) { [pscustomobject]@{ Role = 'DNS'; Domain = 'shared'; Name = ''; Address = $address; Optional = $true; Cell = '' } } }
+}
+
 function Get-Segments {
     # The subnets on the visible sheets that are one segment (VLAN). Address blocks, such as those of a VPC, are not.
     $found = @{}
@@ -675,6 +688,7 @@ try {
     if ($dualStack) { $warnings.Add('Dual stack is selected. This overview has only the IPv4 addresses.') }
     $missing = @($endpoints | Where-Object { $_.Address -match 'MISSING:' })
     if ($missing.Count) { $warnings.Add("$($missing.Count) endpoint(s) miss an address that belongs in the workbook. See MISSING on the Endpoints sheet.") }
+    $servers = @(Get-Servers)
 }
 finally { $Script:Zip.Dispose() }
 
@@ -764,5 +778,5 @@ Write-Xlsx $file @(
 foreach ($w in $warnings) { Write-Host "  [WARN] $w" -ForegroundColor Yellow }
 Write-Host "  $($rows.Count) rules: $($count.Required) required, $($count.Check) to check, $($count.Decide) to decide; $incomplete with an address to fill in. $($sameSegment.Count) flows within one subnet are left out."
 Write-Host "  $file"
-[pscustomobject]@{ File = $file; Rules = $rows; SameSubnet = $sameSegment.Count; Endpoints = $endpoints; Products = $Script:Products; Warnings = @($warnings) }
+[pscustomobject]@{ File = $file; Rules = $rows; SameSubnet = $sameSegment.Count; Endpoints = $endpoints; Servers = $servers; Products = $Script:Products; Warnings = @($warnings) }
 #endregion

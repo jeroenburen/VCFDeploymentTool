@@ -11,6 +11,8 @@
 
 `Test-VcfFirewallPorts.ps1` tests from the ESX hosts whether the firewall lets the vSAN and vSAN witness traffic through. See [Firewall port test](#firewall-port-test).
 
+`Test-VcfHostConnectivity.ps1` tests from every ESX host whether it can ping vCenter and find vCenter, NSX Manager and VCF Operations in DNS. See [Ping and DNS test](#ping-and-dns-test).
+
 `Start-VcfDeploymentTool.ps1` is a menu that asks what you want to do and starts the right script. You can also run each script on its own.
 
 ## Requirements
@@ -38,6 +40,9 @@ The menu asks only for the input the chosen task needs, shows the command line f
 
 # Show which vSAN ports would be tested, and between which hosts
 .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -PlanOnly
+
+# Ping vCenter and test DNS from every ESX host
+.\Test-VcfHostConnectivity.ps1 -WorkbookPath .\pnp.xlsx
 
 # All parameters
 Get-Help .\New-VcfDeploymentSpec.ps1 -Full
@@ -207,6 +212,43 @@ To try it on a cluster in one subnet, without a witness:
 
 Only IPv4 is tested. The ESX management rules and the rules of the appliances are not tested. An address that is translated (NAT) between the hosts gives Blocked.
 
+## Ping and DNS test
+
+```powershell
+Install-Module Posh-SSH -Scope CurrentUser
+
+# Explains the test and asks for the input
+.\Test-VcfHostConnectivity.ps1
+
+# With a workbook: finds the hosts, names and planned addresses itself
+.\Test-VcfHostConnectivity.ps1 -WorkbookPath .\pnp.xlsx
+
+# Without a workbook
+.\Test-VcfHostConnectivity.ps1 -EsxHost 192.0.2.11, 192.0.2.12 -VCenter vc01.example.com `
+    -DnsName nsx01.example.com, nsx01a.example.com, ops01a.example.com
+```
+
+The script logs in to every ESX host, and the vSAN witness when there is one, with SSH. It changes nothing there. SSH has to be enabled, as for the firewall port test.
+
+| Test | What each host does |
+|---|---|
+| DNS | Looks up vCenter, NSX Manager (VIP and nodes) and VCF Operations (VIP and nodes) on each of its DNS servers |
+| Reverse DNS | Looks up the address and checks that it gives the same name |
+| Ping | Pings vCenter three times |
+
+With a workbook the script also checks whether DNS gives the planned address, and whether the hosts use the planned DNS servers. Use `-Domain Wld` for the workload domain and `-DnsName` for more names.
+
+| Result | Meaning |
+|---|---|
+| OK | The test gives the expected answer |
+| Failed | There is no answer, or DNS does not know the name or the address |
+| Check | There is an answer, but not the expected one; or a part of the pings is lost |
+| Unknown | The test cannot tell. The report says why |
+
+The report is `vcf-specs\<domain>-connectivity-test-<date>.xlsx`, with a `.log` file that has the output of the hosts.
+
+> Not yet tried on a real ESX host. Only IPv4 addresses are tested.
+
 ## Not supported yet
 
 For the JSON files:
@@ -228,7 +270,7 @@ Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -SkipPublisherCheck
 Invoke-Pester .\tests
 ```
 
-They do not cover the parts that connect to SDDC Manager, vCenter or the VCF Installer. The firewall port test runs against simulated ESX hosts.
+They do not cover the parts that connect to SDDC Manager, vCenter or the VCF Installer. The firewall port test and the ping and DNS test run against simulated ESX hosts.
 
 ## License
 

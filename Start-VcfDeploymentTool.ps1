@@ -9,6 +9,7 @@
       Firewall overview   New-VcfFirewallOverview.ps1
       Firewall rules      Update-VcfFirewallRules.ps1
       Firewall port test  Test-VcfFirewallPorts.ps1, which asks its own questions
+      Ping and DNS test   Test-VcfHostConnectivity.ps1, which asks its own questions
 
     After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -17,9 +18,10 @@
     .\Start-VcfDeploymentTool.ps1
 
 .NOTES
-    Version 1.3
+    Version 1.4
 
     Change history:
+      1.4  Ping and DNS test.
       1.3  The firewall port test asks its own questions.
       1.2  Firewall port test.
       1.1  Tab completes paths.
@@ -73,6 +75,11 @@ $Tasks = @(@(
     @{
         Name = 'Firewall port test'; Description = 'test the vSAN and witness rules between the ESX hosts'
         Script = 'Test-VcfFirewallPorts.ps1'; Guided = $true
+        Input = { [ordered]@{} }
+    }
+    @{
+        Name = 'Ping and DNS test'; Description = 'test from every ESX host: ping vCenter, look up the appliances'
+        Script = 'Test-VcfHostConnectivity.ps1'; Guided = $true
         Input = { [ordered]@{} }
     }
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $PSScriptRoot $_.Script) })
