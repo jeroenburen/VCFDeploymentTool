@@ -102,11 +102,22 @@ $Tasks = @(@(
         Name = 'Firewall port test'; Description = 'test the vSAN and witness rules between the ESX hosts'
         Script = 'Test-VcfFirewallPorts.ps1'
         Input = {
-            $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
-            do { $domain = Read-Answer 'Domain: Mgmt or Wld' 'Mgmt' } until ($domain -in 'Mgmt', 'Wld')
-            if ($domain -ne 'Mgmt') { $parameters.Domain = $domain }
-            $hosts = @((Read-Answer 'Management addresses of the ESX hosts (Enter = from the workbook)') -split '[,\s]+' | Where-Object { $_ })
-            if ($hosts) { $parameters.EsxHost = $hosts }
+            $parameters = [ordered]@{}
+            $list = { param($text) @($text -split '[,\s]+' | Where-Object { $_ }) }
+            if ((Read-Answer 'Do you have a planning workbook for this environment? (y/n)' 'y') -notmatch '^n') {
+                $parameters.WorkbookPath = Read-Workbook
+                do { $domain = Read-Answer 'Domain: Mgmt or Wld' 'Mgmt' } until ($domain -in 'Mgmt', 'Wld')
+                if ($domain -ne 'Mgmt') { $parameters.Domain = $domain }
+                $hosts = @(& $list (Read-Answer 'Management addresses of the ESX hosts (Enter = from the workbook)'))
+                if ($hosts) { $parameters.EsxHost = $hosts }
+            }
+            else {
+                do { $hosts = @(& $list (Read-Answer 'Management addresses of the ESX hosts, with commas in between')) } until ($hosts)
+                $parameters.EsxHost = $hosts
+                $witness = Read-Answer 'Management address of the vSAN witness (Enter = none)'
+                if ($witness) { $parameters.WitnessHost = $witness }
+            }
+            if ((Read-Answer 'Also test between hosts in the same subnet? (y/n)' 'n') -match '^y') { $parameters.IncludeSameSubnet = $true }
             if ((Read-Answer 'Only show the plan, without sending anything? (y/n)' 'y') -notmatch '^n') { $parameters.PlanOnly = $true }
             $parameters
         }

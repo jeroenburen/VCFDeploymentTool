@@ -163,9 +163,14 @@ Install-Module Posh-SSH -Scope CurrentUser
 
 # Run the test
 .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx
+
+# Without a workbook: give the management addresses yourself
+.\Test-VcfFirewallPorts.ps1 -EsxHost 192.0.2.11, 192.0.2.12 -WitnessHost 203.0.113.11
 ```
 
-The script tests the vSAN rules of the firewall overview between the availability zones, and between the hosts and the vSAN witness. It logs in to the hosts with SSH and captures packets on both ends. A port is open when the packet reaches the destination, so nothing has to listen there. Each direction is a separate test.
+The rules come from the [port list](firewall/README.md). With a workbook, the script takes the hosts and the witness from it, uses the rule numbers of the firewall overview, and checks whether vSAN uses the planned addresses. Without a workbook those checks are left out.
+
+The script tests the vSAN rules between the availability zones, and between the hosts and the vSAN witness. It logs in to the hosts with SSH and captures packets on both ends. A port is open when the packet reaches the destination, so nothing has to listen there. Each direction is a separate test.
 
 You need:
 
@@ -183,14 +188,14 @@ Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the 
 | Unknown | The test cannot tell, for example because the ESX firewall does not allow the port. The report says why |
 | Not tested | A host could not be reached or has no suitable vmkernel port |
 
-The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. The rule numbers are those of the firewall overview of the same workbook.
+The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. With a workbook, the rule numbers are those of its firewall overview.
 
 The script changes no settings on the hosts and leaves no files there. It listens to normal vSAN traffic first and sends test packets only for what that does not answer: a connection attempt, a few small UDP packets or a ping.
 
 To try it on a cluster in one subnet, without a witness:
 
 ```powershell
-.\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -EsxHost 192.0.2.11, 192.0.2.12 -WitnessHost '' -IncludeSameSubnet
+.\Test-VcfFirewallPorts.ps1 -EsxHost 192.0.2.11, 192.0.2.12 -IncludeSameSubnet
 ```
 
 > The commands were tried by hand on ESX 9.0.2 without a witness. The script itself is tested with simulated hosts, not yet against ESX 9.1 or a real witness.

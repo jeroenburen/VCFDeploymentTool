@@ -3,7 +3,10 @@
     Tests from the ESX hosts whether the firewall lets the required vSAN and vSAN witness traffic through.
 
 .DESCRIPTION
-    Takes the vSAN rules from New-VcfFirewallOverview.ps1 and tests them between the real hosts, over SSH:
+    Tests the vSAN rules of the port list (firewall\vcf-9.1-firewall-rules.json) between the real hosts, over SSH.
+    With a Planning and Preparation Workbook the hosts come from the workbook and the rule numbers are those of
+    New-VcfFirewallOverview.ps1. Without a workbook you give the hosts with -EsxHost and -WitnessHost.
+
 
       1. Inspect  Reads the vmkernel ports, routes, connections and ESX firewall of every host.
       2. Plan     Shows which host tests which address and port, from which vmkernel port. Stops here with -PlanOnly.
@@ -32,16 +35,18 @@
     Works in Windows PowerShell 5.1 and PowerShell 7.
 
 .PARAMETER WorkbookPath
-    The filled-in Planning and Preparation Workbook.
+    The filled-in Planning and Preparation Workbook. Optional when you use -EsxHost. Without it the script cannot
+    check whether the addresses that vSAN uses are the planned ones.
 
 .PARAMETER Domain
-    The domain whose cluster is tested: Mgmt (default) or Wld.
+    The domain in the workbook whose cluster is tested: Mgmt (default) or Wld.
 
 .PARAMETER EsxHost
-    Management addresses of the ESX hosts. Default: the hosts of the domain in the workbook, in both availability zones.
+    Management addresses of the ESX hosts, separated by commas. Default: the hosts of the domain in the workbook, in both availability zones.
 
 .PARAMETER WitnessHost
-    Management address of the vSAN witness. Default: the witness in the workbook. Use '' to test without a witness.
+    Management address of the vSAN witness. Default: the witness in the workbook. Use '' to test without that
+    witness. Without a workbook there is no witness unless you give its address here.
 
 .PARAMETER Credential
     Account for SSH, usually root. The script asks for it when it is left out, and asks again for a host that refuses it.
@@ -77,14 +82,21 @@
     .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx
 
 .EXAMPLE
-    .\Test-VcfFirewallPorts.ps1 -WorkbookPath .\pnp.xlsx -EsxHost 10.0.0.11, 10.0.0.12 -WitnessHost '' -IncludeSameSubnet
+    .\Test-VcfFirewallPorts.ps1 -EsxHost 10.0.0.11, 10.0.1.11 -WitnessHost 10.0.2.11
+
+    Without a workbook.
+
+.EXAMPLE
+    .\Test-VcfFirewallPorts.ps1 -EsxHost 10.0.0.11, 10.0.0.12 -IncludeSameSubnet
+
+    Tries the script on a cluster in one subnet, without a witness.
 
 .NOTES
     Version 1.0
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$WorkbookPath,
+    [string]$WorkbookPath,
     [ValidateSet('Mgmt', 'Wld')][string]$Domain = 'Mgmt',
     [string[]]$EsxHost,
     [string]$WitnessHost,
@@ -104,6 +116,7 @@ $ScriptVersion = '1.0'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 
 #region ---------- Addresses ----------
 function ConvertTo-IPNumber([string]$Text) {
@@ -377,29 +390,64 @@ if (-not (Get-Command New-SSHSession -ErrorAction SilentlyContinue)) { throw 'Th
 $warnings = New-Object System.Collections.Generic.List[string]
 $nodes = New-Object System.Collections.Generic.List[object]
 
-# The rules come from the overview, so the numbers are the same as in the overview of this workbook
-Write-Host 'Reading the firewall rules from the workbook' -ForegroundColor Cyan
-$temp = Join-Path ([IO.Path]::GetTempPath()) "vcf-firewall-$([guid]::NewGuid())"
-$options = @{ WorkbookPath = $WorkbookPath; OutputFolder = $temp; IncludeSameSubnet = $IncludeSameSubnet }
-if ($PSBoundParameters.ContainsKey('CustomRulesPath')) { $options.CustomRulesPath = $CustomRulesPath }
-try { $overview = & (Join-Path $PSScriptRoot 'New-VcfFirewallOverview.ps1') @options 6>$null }
-finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
-
 $d = $Domain.ToLowerInvariant()
-$side = { param($Id) if ($Id -like "ip_${d}_vsan_pool_start*" -or $Id -eq 'esx vsan ip addresses') { 'vsan' } elseif ($Id -like "ip_${d}_witness|*" -or $Id -eq 'vsan witness ip address') { 'witness' } }   # the names are used with an address of your own
-$rules = @(for ($i = 0; $i -lt $overview.Rules.Count; $i++) {
-        $r = $overview.Rules[$i]; $from = & $side $r.SourceId; $to = & $side $r.DestinationId
-        if ($from -and $to) { [pscustomobject]@{ Number = $i + 1; From = $from; To = $to; Rule = $r } }
-    })
-if (-not $rules.Count) { throw "The overview has no vSAN rules between subnets for the domain $Domain. Is vSAN chosen in the workbook, and is the cluster stretched? For a cluster in one subnet, use -IncludeSameSubnet." }
+if ($WorkbookPath) {
+    # The rules come from the overview, so the numbers are the same as in the overview of this workbook
+    Write-Host 'Reading the firewall rules for the workbook' -ForegroundColor Cyan
+    $temp = Join-Path ([IO.Path]::GetTempPath()) "vcf-firewall-$([guid]::NewGuid())"
+    $options = @{ WorkbookPath = $WorkbookPath; OutputFolder = $temp; IncludeSameSubnet = $IncludeSameSubnet }
+    if ($PSBoundParameters.ContainsKey('CustomRulesPath')) { $options.CustomRulesPath = $CustomRulesPath }
+    try { $overview = & (Join-Path $PSScriptRoot 'New-VcfFirewallOverview.ps1') @options 6>$null }
+    finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
 
-$endpoint = { param($Pattern, $Name) ($overview.Endpoints | Where-Object { $_.Id -like $Pattern -or $_.Id -eq $Name } | Select-Object -First 1).Address }
-if (-not $EsxHost) { $EsxHost = @(Expand-Address (& $endpoint "ip_${d}_esxi_hosts*|$Domain" 'esx management ip addresses')) }
-if (-not $EsxHost) { throw 'The workbook has no addresses of ESX hosts. Use -EsxHost.' }
-if (-not $PSBoundParameters.ContainsKey('WitnessHost')) { $WitnessHost = Expand-Address (& $endpoint "ip_${d}_witness|$Domain" 'vsan witness ip address') | Select-Object -First 1 }
-$hasWitnessRules = @($rules | Where-Object { 'witness' -in $_.From, $_.To }).Count -gt 0
-if ($hasWitnessRules -and -not $WitnessHost) { $warnings.Add('The rules of the witness are not tested, because there is no address of the witness. Use -WitnessHost.') }
-if (-not $hasWitnessRules -and $WitnessHost) { $warnings.Add('The workbook has no rules for a witness, so the witness is not tested. Is the stretched cluster set to Include?'); $WitnessHost = '' }
+    $side = { param($Id) if ($Id -like "ip_${d}_vsan_pool_start*" -or $Id -eq 'esx vsan ip addresses') { 'vsan' } elseif ($Id -like "ip_${d}_witness|*" -or $Id -eq 'vsan witness ip address') { 'witness' } }   # the names are used with an address of your own
+    $rules = @(for ($i = 0; $i -lt $overview.Rules.Count; $i++) {
+            $r = $overview.Rules[$i]; $from = & $side $r.SourceId; $to = & $side $r.DestinationId
+            if ($from -and $to) { [pscustomobject]@{ Number = $i + 1; From = $from; To = $to; Rule = $r } }
+        })
+    if (-not $rules.Count) { throw "The overview has no vSAN rules between subnets for the domain $Domain. Is vSAN chosen in the workbook, and is the cluster stretched? For a cluster in one subnet, use -IncludeSameSubnet." }
+
+    $endpoint = { param($Pattern, $Name) ($overview.Endpoints | Where-Object { $_.Id -like $Pattern -or $_.Id -eq $Name } | Select-Object -First 1).Address }
+    if (-not $EsxHost) { $EsxHost = @(Expand-Address (& $endpoint "ip_${d}_esxi_hosts*|$Domain" 'esx management ip addresses')) }
+    if (-not $EsxHost) { throw 'The workbook has no addresses of ESX hosts. Use -EsxHost.' }
+    if (-not $PSBoundParameters.ContainsKey('WitnessHost')) { $WitnessHost = Expand-Address (& $endpoint "ip_${d}_witness|$Domain" 'vsan witness ip address') | Select-Object -First 1 }
+    $hasWitnessRules = @($rules | Where-Object { 'witness' -in $_.From, $_.To }).Count -gt 0
+    if ($hasWitnessRules -and -not $WitnessHost) { $warnings.Add('The rules of the witness are not tested, because there is no address of the witness. Use -WitnessHost.') }
+    if (-not $hasWitnessRules -and $WitnessHost) { $warnings.Add('The workbook has no rules for a witness, so the witness is not tested. Is the stretched cluster set to Include?'); $WitnessHost = '' }
+}
+else {
+    if (-not $EsxHost) { throw 'Give the management addresses of the ESX hosts with -EsxHost, or a workbook with -WorkbookPath.' }
+    Write-Host 'Reading the firewall rules from the port list' -ForegroundColor Cyan
+    $folder = Join-Path $PSScriptRoot 'firewall'
+    $list = [IO.File]::ReadAllText((Join-Path $folder 'vcf-9.1-firewall-rules.json')) | ConvertFrom-Json
+    $list.rules = @($list.rules) + @($list.additionalRules | Where-Object { $_ })
+    if (-not $PSBoundParameters.ContainsKey('CustomRulesPath')) {
+        $CustomRulesPath = Join-Path $folder 'custom-firewall-rules.json'
+        if (-not (Test-Path -LiteralPath $CustomRulesPath)) { $CustomRulesPath = '' }
+    }
+    if ($CustomRulesPath) { foreach ($id in (Merge-CustomRules $list $CustomRulesPath).Unknown) { $warnings.Add("The correction for rule $id is not used, because the port list has no rule with that id.") } }
+
+    # One rule per direction, status, protocol and purpose. The same status as in the overview.
+    $names = @{ 'ESX vSAN IP addresses' = 'vsan'; 'vSAN Witness IP address' = 'witness' }
+    $found = foreach ($r in $list.rules) {
+        if ($r.scope -ne 'network' -or -not $names.ContainsKey($r.source) -or -not $names.ContainsKey($r.destination)) { continue }
+        if (-not $WitnessHost -and 'witness' -in $names[$r.source], $names[$r.destination]) { continue }
+        $status = if ($r.condition.when) { 'Decide' } elseif ($r.note) { 'Check' } else { 'Required' }
+        foreach ($protocol in $r.protocols) { [pscustomobject]@{ From = $names[$r.source]; To = $names[$r.destination]; Status = $status; Protocol = $protocol; Purpose = $r.purpose; Ports = $r.ports } }
+    }
+    $number = 0
+    $rules = @(foreach ($group in ($found | Group-Object From, To, Status, Protocol, Purpose)) {
+            $first = $group.Group[0]; $number++
+            [pscustomobject]@{
+                Number = $number; From = $first.From; To = $first.To
+                Rule   = [pscustomobject]@{
+                    Status = $first.Status; Protocol = $first.Protocol; Port = @($group.Group | ForEach-Object { $_.Ports } | Select-Object -Unique) -join ', '; Purpose = $first.Purpose
+                    Source = $(if ($first.From -eq 'vsan') { 'ESX vSAN' } else { 'vSAN Witness' }); Destination = $(if ($first.To -eq 'vsan') { 'ESX vSAN' } else { 'vSAN Witness' }); SourceAddress = ''; DestinationAddress = ''
+                }
+            }
+        })
+    if (-not $rules.Count) { throw 'The port list has no vSAN rules.' }
+}
 
 if (-not $Credential) { $Credential = Get-Credential -UserName 'root' -Message 'SSH account for the ESX hosts' }
 if (-not $Credential) { throw 'An account for SSH is needed.' }
@@ -483,7 +531,7 @@ try {
     Write-Host "  $($tests.Count) tests, at most $([math]::Ceiling(($ListenSeconds + ($rounds - 1) * ($RoundSeconds + 2)) / 60)) minute(s)."
 
     $run = $tests.Count -gt 0 -and -not $PlanOnly
-    if (-not $tests.Count) { Write-Host '  There is nothing to test between these hosts.' -ForegroundColor Yellow }
+    if (-not $tests.Count) { Write-Host "  There is nothing to test between these hosts.$(if ($skipped.Count) { ' Use -IncludeSameSubnet to test within a subnet.' })" -ForegroundColor Yellow }
     elseif ($run -and -not $Force) { $run = (Read-Host 'Capture traffic and send the test packets? (y/N)') -match '^\s*(y|yes)\s*$' }
     if (-not $run) { return [pscustomobject]@{ File = $null; Tests = $tests.ToArray(); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() } }
 
@@ -548,8 +596,8 @@ foreach ($node in $nodes) {
 $count = @{}; foreach ($name in $rank.Keys) { $count[$name] = @($tests | Where-Object { $_.Result -eq $name }).Count }
 $summary = New-Object System.Collections.Generic.List[object]
 $summary.Add(@(@{ Text = 'Test of the vSAN firewall rules'; Style = 3 }))
-$summary.Add(@('Workbook', (Split-Path $WorkbookPath -Leaf)))
-$summary.Add(@('Domain', $Domain))
+$summary.Add(@('Workbook', $(if ($WorkbookPath) { Split-Path $WorkbookPath -Leaf } else { 'None' })))
+if ($WorkbookPath) { $summary.Add(@('Domain', $Domain)) }
 $summary.Add(@('Tested', "$(Get-Date -Format 'yyyy-MM-dd HH:mm') (Test-VcfFirewallPorts.ps1 $ScriptVersion)"))
 $summary.Add(@())
 $summary.Add(@(, @{ Text = 'Results'; Style = 4 }))
@@ -566,14 +614,14 @@ if ($warnings.Count) { foreach ($w in $warnings) { $summary.Add(@($w)) } } else 
 $summary.Add(@())
 $summary.Add(@(, @{ Text = 'How to read this report'; Style = 4 }))
 foreach ($text in @(
-        'Rule No. is the number in the overview of New-VcfFirewallOverview.ps1 for the same workbook and rules.'
+        $(if ($WorkbookPath) { 'Rule No. is the number in the overview of New-VcfFirewallOverview.ps1 for the same workbook and rules.' } else { 'Rule No. is the number on the sheet Rules of this report. There was no workbook, so the addresses are not compared with the planned ones.' })
         'Blocked with rule status Check: the sources disagree on whether this port is needed. It does not have to be a problem.'
         'The test shows what happens with one packet at one moment. It does not test load, timeouts or other firewalls after a failover.'
         'When an address is translated (NAT) between the hosts, the packet is not recognised and the result is Blocked.'
         'ICMP error messages (types 3 and 11) are not tested.')) { $summary.Add(@($text)) }
 
 if (-not (Test-Path -LiteralPath $OutputFolder)) { [void](New-Item -ItemType Directory -Path $OutputFolder) }
-$base = Join-Path (Resolve-Path -LiteralPath $OutputFolder).ProviderPath "$d-firewall-test-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+$base = Join-Path (Resolve-Path -LiteralPath $OutputFolder).ProviderPath "$(if ($WorkbookPath) { $d } else { 'vsan' })-firewall-test-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $file = "$base.xlsx"; $i = 1
 while (Test-Path -LiteralPath $file) { $i++; $file = "$base-$i.xlsx" }
 Write-Xlsx $file @(

@@ -144,6 +144,7 @@ BeforeAll {
         Mock Start-Sleep { }
         $all = @{ WorkbookPath = $Workbook; Credential = $Account; Force = $true; OutputFolder = (Join-Path $TestDrive 'out'); CustomRulesPath = '' }
         foreach ($key in $Parameters.Keys) { $all[$key] = $Parameters[$key] }
+        if (-not $all.WorkbookPath) { $all.Remove('WorkbookPath') }
         & $ScriptFile @all 6>$null
     }
     function Get-Test($Result, [string]$From, [string]$To, [string]$Protocol, [int]$Port) {
@@ -302,5 +303,46 @@ Describe 'Scope' {
         Get-Test $r $A '198.51.100.12' TCP 2233 | Should -Not -BeNullOrEmpty
         $r.Tests.To.Address | Should -Not -Contain $W
         $r.Warnings | Should -BeLike '*no address of the witness*'
+    }
+}
+
+Describe 'Without a workbook' {
+    BeforeAll { $Bare = @{ WorkbookPath = $null; EsxHost = '192.0.2.101', '192.0.2.201' } }
+    It 'tests the same as with a workbook' {
+        New-World
+        $key = { "$($_.From.Address)>$($_.To.Address) $($_.Protocol) $($_.Port) $($_.RuleStatus)" }
+        $with = Invoke-PortTest @{ PlanOnly = $true }
+        $without = Invoke-PortTest ($Bare + @{ PlanOnly = $true; WitnessHost = '203.0.113.200' })
+        @($without.Tests | ForEach-Object $key | Sort-Object) | Should -Be @($with.Tests | ForEach-Object $key | Sort-Object)
+        $without.Warnings | Should -BeNullOrEmpty
+    }
+    It 'finds a blocked port and writes the report' {
+        New-World
+        $World.Blocked = @("$W>$A TCP 2233")
+        $r = Invoke-PortTest ($Bare + @{ WitnessHost = '203.0.113.200' })
+        @($r.Tests | Where-Object Result -EQ 'Blocked').Count | Should -Be 1
+        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Blocked'
+        Split-Path $r.File -Leaf | Should -BeLike 'vsan-firewall-test-*.xlsx'
+        Test-Path $r.File | Should -BeTrue
+    }
+    It 'has no witness unless you give one' {
+        New-World
+        $r = Invoke-PortTest ($Bare + @{ PlanOnly = $true })
+        $r.Hosts.Count | Should -Be 2
+        $r.Tests.Count | Should -Be 22
+        $r.Warnings | Should -BeNullOrEmpty
+    }
+    It 'uses your own corrections' {
+        New-World
+        $rule = (Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'firewall/vcf-9.1-firewall-rules.json') -Raw | ConvertFrom-Json).rules | Where-Object { $_.source -eq 'ESX vSAN IP addresses' -and $_.destination -eq $_.source -and $_.ports -contains '1564' }
+        $file = Join-Path $TestDrive 'custom.json'
+        @{ corrections = @(@{ id = $rule.id; exclude = $true }) } | ConvertTo-Json -Depth 5 | Set-Content $file
+        $r = Invoke-PortTest ($Bare + @{ PlanOnly = $true; CustomRulesPath = $file })
+        $r.Tests.Count | Should -Be 20
+        $r.Tests.Port | Should -Not -Contain 1564
+    }
+    It 'asks for the hosts' {
+        New-World
+        { Invoke-PortTest @{ WorkbookPath = $null } } | Should -Throw '*-EsxHost*'
     }
 }
