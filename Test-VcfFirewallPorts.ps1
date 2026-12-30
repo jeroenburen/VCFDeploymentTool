@@ -98,8 +98,9 @@
     Tries the script on a cluster in one subnet, without a witness.
 
 .NOTES
-    Version 1.4
+    Version 1.5
 
+    1.5  Tries again when a host answers with an error, such as 'Unable to get connection list'.
     1.4  Explains itself and asks for the input when it is started without hosts and workbook. Results in color.
     1.3  Does not use the command tr on the hosts, because its output is empty on ESX 9.0.2. Logs all error output.
     1.2  Also tests ports that the ESX firewall of the destination does not allow, with a capture in front of that firewall.
@@ -124,7 +125,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.4'
+$ScriptVersion = '1.5'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
 foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
@@ -636,9 +637,15 @@ try {
         }
         $output = @{}
         foreach ($name in $InventoryCommands.Keys) {
-            foreach ($attempt in 1, 2) { if (-not "$($output[$name])".Trim()) { $output[$name] = Receive-Remote (Start-Remote $node $InventoryCommands[$name] 60) } }
-            if (-not $output[$name].Trim() -and $name -ne 'Vsan') {   # no output from vSAN is a host without vSAN
-                $warnings.Add("$address`: no output from '$($InventoryCommands[$name])'. See the log file.")
+            # ESX sometimes gives an error, for example when the list of connections changes while it reads it
+            foreach ($attempt in 1..3) {
+                if ($attempt -gt 1) { Start-Sleep -Seconds 1 }
+                $output[$name] = Receive-Remote (Start-Remote $node $InventoryCommands[$name] 60)
+                $usable = $output[$name].Trim() -and $output[$name] -notmatch '(?m)^\s*(Unable to |Error|Unknown command)'
+                if ($usable -or ($name -eq 'Vsan' -and -not $output[$name].Trim())) { $usable = $true; break }   # no output from vSAN is a host without vSAN
+            }
+            if (-not $usable) {
+                $warnings.Add("$address`: no usable output from '$($InventoryCommands[$name])'. See the log file.")
             }
         }
         Read-EsxHost $node $output

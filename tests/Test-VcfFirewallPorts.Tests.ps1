@@ -17,7 +17,7 @@ BeforeAll {
     }
 
     function New-Node([string]$Name, [hashtable[]]$Ports) {
-        @{ Name = $Name; Ports = $Ports; Connections = @(); Listen = @(@('tcp', 2233), @('udp', 12321)); ClosedSets = @(); AllowedIp = 'All'; Garbled = @(); Empty = @() }
+        @{ Name = $Name; Ports = $Ports; Connections = @(); Listen = @(@('tcp', 2233), @('udp', 12321)); ClosedSets = @(); AllowedIp = 'All'; Garbled = @(); Empty = @(); FailOnce = @() }
     }
     function New-World {
         # The network: which flows are blocked, and what every host is like. Tests change it before the run.
@@ -60,6 +60,7 @@ BeforeAll {
     function Global:Get-SimOutput($Node, [string]$Command) {
         $w = $Global:World
         if ($Node.Empty -contains $Command) { return '' }
+        if ($Node.FailOnce -contains $Command) { $Node.FailOnce = @(); return "Unable to get connection list: Unable to Get Instance List: Failure: VSI node (117:VSI_NODE_net_tcpip_instances_connections_tcp) `n" }
         foreach ($g in $Node.Garbled) { if ($Command -like $g) { return "Unknown command or namespace`n" } }
         switch -Regex ($Command) {
             '^esxcli system hostname get' { return "   Domain Name: example.com`n   Fully Qualified Domain Name: $($Node.Name).example.com`n   Host Name: $($Node.Name)`n" }
@@ -245,10 +246,17 @@ Describe 'Results' {
         $World.Nodes['203.0.113.200'].Empty = @('esxcli network ip connection list')
         $r = Invoke-PortTest
         (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*could not be read*'
-        $r.Warnings | Should -BeLike "203.0.113.200: no output from 'esxcli network ip connection list'*"
-        @($World.Commands -eq 'esxcli network ip connection list').Count | Should -Be 4 -Because 'it tries that host twice'
+        $r.Warnings | Should -BeLike "203.0.113.200: no usable output from 'esxcli network ip connection list'*"
+        @($World.Commands -eq 'esxcli network ip connection list').Count | Should -Be 5 -Because 'it tries that host three times'
         $log = Get-Content $r.Log -Raw
         $log | Should -BeLike '*esxcli vsan network list*VmkNic Name: vmk2*'
+    }
+    It 'tries again when a host answers with an error' {
+        New-World
+        $World.Nodes['203.0.113.200'].FailOnce = @('esxcli network ip connection list')
+        $r = Invoke-PortTest
+        (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*Nothing listens there*'
+        $r.Warnings | Should -BeNullOrEmpty
     }
     It 'takes the addresses that the ESX firewall allows into account' {
         New-World
