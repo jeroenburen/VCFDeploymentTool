@@ -26,7 +26,8 @@
       Not tested  A host could not be reached or has no suitable vmkernel port.
 
     Traffic between hosts uses the vmkernel port that vSAN reports as 'vsan'. Traffic to the witness uses the
-    port with the type 'witness' when a host has one. The witness itself always uses its 'vsan' port.
+    port with the type 'witness', in VCF the management port vmk0. The script warns when a host has no such port;
+    vSAN then uses the 'vsan' port, and so does the test. The witness itself always uses its 'vsan' port.
 
     The script changes no settings on the hosts and writes no files there. It uses only tools that ESX has. A capture
     stops by itself, also when the connection is lost. SSH has to be enabled on every host; the script does not do that.
@@ -98,8 +99,9 @@
     Tries the script on a cluster in one subnet, without a witness.
 
 .NOTES
-    Version 1.5
+    Version 1.6
 
+    1.6  Expects the traffic to the witness on the management address of the hosts (witness traffic separation).
     1.5  Tries again when a host answers with an error, such as 'Unable to get connection list'.
     1.4  Explains itself and asks for the input when it is started without hosts and workbook. Results in color.
     1.3  Does not use the command tr on the hosts, because its output is empty on ESX 9.0.2. Logs all error output.
@@ -125,11 +127,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.5'
+$ScriptVersion = '1.6'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
 foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1', 'Esx-Ssh.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Set-WitnessTraffic.ps1')
 
 #region ---------- Addresses ----------
 function Test-AddressInList([string]$Address, [string[]]$List) {
@@ -514,9 +517,10 @@ if ($WorkbookPath) {
     try { $overview = & (Join-Path $PSScriptRoot 'New-VcfFirewallOverview.ps1') @options 6>$null }
     finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
 
-    $side = { param($Id) if ($Id -like "ip_${d}_vsan_pool_start*" -or $Id -eq 'esx vsan ip addresses') { 'vsan' } elseif ($Id -like "ip_${d}_witness|*" -or $Id -eq 'vsan witness ip address') { 'witness' } }   # the names are used with an address of your own
+    $side = { param($Id) if ($Id -like "ip_${d}_vsan_pool_start*" -or $Id -eq 'esx vsan ip addresses') { 'vsan' } elseif ($Id -like "ip_${d}_esxi_hosts*|$Domain" -or $Id -eq 'esx management ip addresses') { 'management' } elseif ($Id -like "ip_${d}_witness|*" -or $Id -eq 'vsan witness ip address') { 'witness' } }   # the names are used with an address of your own
     $rules = @(for ($i = 0; $i -lt $overview.Rules.Count; $i++) {
             $r = $overview.Rules[$i]; $from = & $side $r.SourceId; $to = & $side $r.DestinationId
+            if ('management' -in $from, $to -and 'witness' -notin $from, $to) { continue }   # not vSAN traffic
             if ($from -and $to) { [pscustomobject]@{ Number = $i + 1; From = $from; To = $to; Rule = $r } }
         })
     if (-not $rules.Count) { throw "The overview has no vSAN rules between subnets for the domain $Domain. Is vSAN chosen in the workbook, and is the cluster stretched? For a cluster in one subnet, use -IncludeSameSubnet." }
@@ -535,6 +539,7 @@ else {
     $folder = Join-Path $PSScriptRoot 'firewall'
     $list = [IO.File]::ReadAllText((Join-Path $folder 'vcf-9.1-firewall-rules.json')) | ConvertFrom-Json
     $list.rules = @($list.rules) + @($list.additionalRules | Where-Object { $_ })
+    Set-WitnessTraffic $list
     if (-not $PSBoundParameters.ContainsKey('CustomRulesPath')) {
         $CustomRulesPath = Join-Path $folder 'custom-firewall-rules.json'
         if (-not (Test-Path -LiteralPath $CustomRulesPath)) { $CustomRulesPath = '' }
@@ -542,10 +547,13 @@ else {
     if ($CustomRulesPath) { foreach ($id in (Merge-CustomRules $list $CustomRulesPath).Unknown) { $warnings.Add("The correction for rule $id is not used, because the port list has no rule with that id.") } }
 
     # One rule per direction, status, protocol and purpose. The same status as in the overview.
-    $names = @{ 'ESX vSAN IP addresses' = 'vsan'; 'vSAN Witness IP address' = 'witness' }
+    $names = @{ 'ESX vSAN IP addresses' = 'vsan'; 'ESX Management IP addresses' = 'management'; 'vSAN Witness IP address' = 'witness' }
+    $labels = @{ vsan = 'ESX vSAN'; management = 'ESX'; witness = 'vSAN Witness' }
     $found = foreach ($r in $list.rules) {
         if ($r.scope -ne 'network' -or -not $names.ContainsKey($r.source) -or -not $names.ContainsKey($r.destination)) { continue }
-        if (-not $WitnessHost -and 'witness' -in $names[$r.source], $names[$r.destination]) { continue }
+        $pair = $names[$r.source], $names[$r.destination]
+        if ('management' -in $pair -and 'witness' -notin $pair) { continue }   # not vSAN traffic
+        if (-not $WitnessHost -and 'witness' -in $pair) { continue }
         $status = if ($r.condition.when) { 'Decide' } elseif ($r.note) { 'Check' } else { 'Required' }
         foreach ($protocol in $r.protocols) { [pscustomobject]@{ From = $names[$r.source]; To = $names[$r.destination]; Status = $status; Protocol = $protocol; Purpose = $r.purpose; Ports = $r.ports } }
     }
@@ -556,7 +564,7 @@ else {
                 Number = $number; From = $first.From; To = $first.To
                 Rule   = [pscustomobject]@{
                     Status = $first.Status; Protocol = $first.Protocol; Port = @($group.Group | ForEach-Object { $_.Ports } | Select-Object -Unique) -join ', '; Purpose = $first.Purpose
-                    Source = $(if ($first.From -eq 'vsan') { 'ESX vSAN' } else { 'vSAN Witness' }); Destination = $(if ($first.To -eq 'vsan') { 'ESX vSAN' } else { 'vSAN Witness' }); SourceAddress = ''; DestinationAddress = ''
+                    Source = $labels[$first.From]; Destination = $labels[$first.To]; SourceAddress = ''; DestinationAddress = ''
                 }
             }
         })
@@ -604,10 +612,17 @@ try {
     $expected = @{}
     foreach ($r in $rules) { $expected[$r.From] = $r.Rule.SourceAddress -split "`n"; $expected[$r.To] = $r.Rule.DestinationAddress -split "`n" }
     foreach ($node in $nodes) {
-        $used = @(if ($node.IsWitness) { @{ List = 'witness'; Ports = Get-TrafficPort $node 'witness' } } else { @{ List = 'vsan'; Ports = @(Get-TrafficPort $node 'vsan') + @(if ($WitnessHost) { Get-TrafficPort $node 'witness' }) } })
-        foreach ($port in @($used[0].Ports | Where-Object { $_ } | Sort-Object Name -Unique)) {
-            if ($expected.ContainsKey($used[0].List) -and (Test-AddressInList $port.Address $expected[$used[0].List]) -eq $false) {
-                $warnings.Add("$($node.Name): $($port.Name) uses $($port.Address) for $($port.Types -join ' and ') traffic. That address is not in the vSAN addresses of the workbook, so it is probably missing in the firewall request too.")
+        $used = @(if ($node.IsWitness) { @{ List = 'witness'; Traffic = 'vsan'; Text = 'witness' } } else { @{ List = 'vsan'; Traffic = 'vsan'; Text = 'vSAN' }; if ($WitnessHost) { @{ List = 'management'; Traffic = 'witness'; Text = 'management' } } })
+        foreach ($use in $used) {
+            $ports = @(Get-TrafficPort $node $use.Traffic)
+            if ($use.Traffic -eq 'witness' -and $ports.Count -and -not @($ports | Where-Object { $_.Types -contains 'witness' }).Count) {
+                $warnings.Add("$($node.Name): no vmkernel port has the traffic type witness, so $($ports[0].Name) ($($ports[0].Address)) also carries the witness traffic. The firewall rules expect it on the management port, usually vmk0. The test uses $($ports[0].Name), as vSAN does.")
+                continue
+            }
+            foreach ($port in $ports) {
+                if ($expected.ContainsKey($use.List) -and (Test-AddressInList $port.Address $expected[$use.List]) -eq $false) {
+                    $warnings.Add("$($node.Name): $($port.Name) uses $($port.Address) for $($use.Traffic) traffic. That address is not in the $($use.Text) addresses of the workbook, so it is probably missing in the firewall request too.")
+                }
             }
         }
     }

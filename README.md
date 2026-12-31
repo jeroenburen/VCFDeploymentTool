@@ -123,7 +123,9 @@ Each rule has a status:
 
 Rules that stay within one subnet do not cross a firewall and are left out; the Summary sheet has the number. A rule is left out only when all its addresses are in one subnet of the workbook. If you filter traffic inside a subnet, for example with vDefend, you need more rules than this overview has.
 
-The vSAN witness is also an ESX host. For a stretched cluster the overview has its vSAN rules and its ESX management rules: vCenter, DNS, NTP, management workstations, software depot, syslog, Active Directory and SNMP. Do not forget the firewall of the witness site.
+The vSAN witness is also an ESX host. For a stretched cluster the overview has its witness traffic rules and its ESX management rules: vCenter, SDDC Manager, DNS, NTP, management workstations, software depot, syslog, Active Directory and SNMP. Do not forget the firewall of the witness site.
+
+VCF separates the witness traffic from the vSAN traffic (witness traffic separation). The hosts talk to the witness from their management address (vmk0), so the witness rules have the management addresses of the hosts and not their vSAN addresses. The stretch JSON has the same choice: `witnessTrafficSharedWithVsanTraffic` is `false`.
 
 An address that belongs in the workbook but is empty is written as `MISSING`. An address that is not a workbook value, such as a management workstation, is written as `TO FILL IN`.
 
@@ -186,7 +188,7 @@ You need:
 - TCP 22 from your computer to the hosts and the witness.
 - Permission from the network or security team: the test can look like a port scan.
 
-Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the port with the type `witness` when a host has one, and otherwise the vSAN port. The script warns when the address of that port is not in the workbook, because the firewall request is then wrong too.
+Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the port with the type `witness`, which is the management port vmk0 in VCF. When a host has no such port, vSAN uses the vSAN port; the script then warns and tests that port. It also warns when the address of a port is not in the workbook, because the firewall request is then wrong too.
 
 | Result | Meaning |
 |---|---|

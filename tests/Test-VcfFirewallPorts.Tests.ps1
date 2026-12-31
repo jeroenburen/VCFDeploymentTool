@@ -6,7 +6,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'TestWorkbook.ps1')
     $ScriptFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'Test-VcfFirewallPorts.ps1'
 
-    # A stretched cluster with one host per zone, and a witness with vSAN on its management port
+    # A stretched cluster with one host per zone and witness traffic on vmk0, and a witness with vSAN on its management port
     $NameValues = @{
         mgmt_domain_deployment_type_chosen = 'VMware Cloud Foundation'; vcf_granular_option_chosen = 'Deploy a new VCF fleet'; input_mgmt_sddc_domain = 'test-m01'
         mgmt_stretched_cluster_result = 'Included'; wld_domain_result = 'Excluded'; mgmt_principal_storage_chosen = 'vSAN-ESA'
@@ -23,8 +23,8 @@ BeforeAll {
         # The network: which flows are blocked, and what every host is like. Tests change it before the run.
         $Global:World = @{
             Nodes     = @{
-                '192.0.2.101'   = New-Node 'esx-01a' @(@{ Vmk = 'vmk0'; Ip = '192.0.2.101'; Types = @(); Mtu = 1500 }, @{ Vmk = 'vmk2'; Ip = '198.51.100.11'; Mask = '255.255.255.192'; Types = @('vsan'); Mtu = 9000 })
-                '192.0.2.201'   = New-Node 'esx-01b' @(@{ Vmk = 'vmk0'; Ip = '192.0.2.201'; Types = @(); Mtu = 1500 }, @{ Vmk = 'vmk2'; Ip = '198.51.100.71'; Mask = '255.255.255.192'; Types = @('vsan'); Mtu = 9000 })
+                '192.0.2.101'   = New-Node 'esx-01a' @(@{ Vmk = 'vmk0'; Ip = '192.0.2.101'; Types = @('witness'); Mtu = 1500 }, @{ Vmk = 'vmk2'; Ip = '198.51.100.11'; Mask = '255.255.255.192'; Types = @('vsan'); Mtu = 9000 })
+                '192.0.2.201'   = New-Node 'esx-01b' @(@{ Vmk = 'vmk0'; Ip = '192.0.2.201'; Types = @('witness'); Mtu = 1500 }, @{ Vmk = 'vmk2'; Ip = '198.51.100.71'; Mask = '255.255.255.192'; Types = @('vsan'); Mtu = 9000 })
                 '203.0.113.200' = New-Node 'witness' @(@{ Vmk = 'vmk0'; Ip = '203.0.113.200'; Types = @('vsan'); Mtu = 1500 })
             }
             Blocked   = @()      # 'source>destination protocol port', with wildcards
@@ -171,6 +171,7 @@ BeforeAll {
         $Result.Tests | Where-Object { $_.From.Address -eq $From -and $_.To.Address -eq $To -and $_.Protocol -eq $Protocol -and $_.Port -eq $Port }
     }
     $A = '198.51.100.11'; $B = '198.51.100.71'; $W = '203.0.113.200'
+    $MA = '192.0.2.101'; $MB = '192.0.2.201'   # the hosts use their management address to the witness
 }
 AfterAll {
     Remove-Item Function:\New-SSHSession, Function:\Remove-SSHSession, Function:\Get-SimOutput, Function:\Get-SimNode, Function:\Send-SimPacket -ErrorAction SilentlyContinue
@@ -181,29 +182,29 @@ Describe 'Results' {
     BeforeAll { New-World }
     It 'judges every case by the packets that arrive' {
         New-World
-        $World.Blocked = "$W>$A TCP 2233", "$A>$B UDP 23451", "$W>$B UDP 12321", "$B>$A ICMP 0"
-        $World.Traffic = @(, @($A, $W, 12321)) + @(, @($W, $B, 12321))
+        $World.Blocked = "$W>$MA TCP 2233", "$A>$B UDP 23451", "$W>$MB UDP 12321", "$B>$A ICMP 0"
+        $World.Traffic = @(, @($MA, $W, 12321)) + @(, @($W, $MB, 12321))
         $World.Nodes['192.0.2.201'].Connections = @("${B}:2233     ${A}:53310")
         $World.PathMtu = 1500
         $r = Invoke-PortTest
 
         # The case of the bringup: open from the host to the witness, blocked the other way
-        (Get-Test $r $A $W TCP 2233).Result | Should -Be 'Open'
-        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Blocked'
+        (Get-Test $r $MA $W TCP 2233).Result | Should -Be 'Open'
+        (Get-Test $r $W $MA TCP 2233).Result | Should -Be 'Blocked'
         # Nothing listens, but the packet arrives
-        $silent = Get-Test $r $A $W UDP 12345
+        $silent = Get-Test $r $MA $W UDP 12345
         $silent.Result | Should -Be 'Open'; $silent.Evidence | Should -BeLike '*Nothing listens there*'
-        (Get-Test $r $A $W TCP 12443).Result | Should -Be 'Open'
+        (Get-Test $r $MA $W TCP 12443).Result | Should -Be 'Open'
         (Get-Test $r $A $B UDP 23451).Result | Should -Be 'Blocked'
         # Normal traffic is enough, in both ways
-        (Get-Test $r $A $W UDP 12321).Sent | Should -BeFalse
-        (Get-Test $r $A $W UDP 12321).Result | Should -Be 'Open'
-        (Get-Test $r $W $B UDP 12321).Sent | Should -BeFalse
-        (Get-Test $r $W $B UDP 12321).Result | Should -Be 'Blocked'
+        (Get-Test $r $MA $W UDP 12321).Sent | Should -BeFalse
+        (Get-Test $r $MA $W UDP 12321).Result | Should -Be 'Open'
+        (Get-Test $r $W $MB UDP 12321).Sent | Should -BeFalse
+        (Get-Test $r $W $MB UDP 12321).Result | Should -Be 'Blocked'
         (Get-Test $r $A $B TCP 2233).Evidence | Should -BeLike '*1 connection*'
         # Ping: blocked, open, and with a path that is too small for the MTU of both ends
         (Get-Test $r $B $A ICMP 0).Result | Should -Be 'Blocked'
-        (Get-Test $r $A $W ICMP 0).Result | Should -Be 'Open'
+        (Get-Test $r $MA $W ICMP 0).Result | Should -Be 'Open'
         (Get-Test $r $A $B ICMP 0).Result | Should -Be 'Check'
         # The ESX firewall has no rule for 443 here. A packet that arrives still counts.
         (Get-Test $r $A $B TCP 443).Result | Should -Be 'Open'
@@ -219,16 +220,16 @@ Describe 'Results' {
     }
     It 'does not blame the external firewall when it cannot know' {
         New-World
-        $World.Blocked = "$A>$W *"
-        $World.WrongPort = @($A)
+        $World.Blocked = "$MA>$W *"
+        $World.WrongPort = @($MA)
         $World.Nodes['192.0.2.201'].ClosedSets = @('rdt')
-        $World.NoReply = @("$B>$W")
+        $World.NoReply = @("$MB>$W")
         $r = Invoke-PortTest
-        $wrong = Get-Test $r $A $W TCP 2233
-        $wrong.Result | Should -Be 'Unknown'; $wrong.Evidence | Should -BeLike '*did not leave through vmk2*'
-        $closed = Get-Test $r $W $B TCP 2233
+        $wrong = Get-Test $r $MA $W TCP 2233
+        $wrong.Result | Should -Be 'Unknown'; $wrong.Evidence | Should -BeLike '*did not leave through vmk0*'
+        $closed = Get-Test $r $W $MB TCP 2233
         $closed.Result | Should -Be 'Open'; $closed.Evidence | Should -BeLike '*ESX firewall of esx-01b.example.com does not allow*'
-        $back = Get-Test $r $B $W TCP 2233
+        $back = Get-Test $r $MB $W TCP 2233
         $back.Result | Should -Be 'Check'; $back.Evidence | Should -BeLike '*way back*'
     }
     It 'judges TCP by the packets, whatever nc says' {
@@ -236,8 +237,8 @@ Describe 'Results' {
         $World.NcText = $false
         $World.Silent = @($B)
         $r = Invoke-PortTest
-        (Get-Test $r $A $W TCP 2233).Evidence | Should -BeLike '*accepted the connection*'
-        (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*Nothing listens there*'
+        (Get-Test $r $MA $W TCP 2233).Evidence | Should -BeLike '*accepted the connection*'
+        (Get-Test $r $MA $W TCP 12443).Evidence | Should -BeLike '*Nothing listens there*'
         $silent = Get-Test $r $A $B TCP 2233
         $silent.Result | Should -Be 'Check'; $silent.Evidence | Should -BeLike '*does not answer*'
     }
@@ -245,7 +246,7 @@ Describe 'Results' {
         New-World
         $World.Nodes['203.0.113.200'].Empty = @('esxcli network ip connection list')
         $r = Invoke-PortTest
-        (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*could not be read*'
+        (Get-Test $r $MA $W TCP 12443).Evidence | Should -BeLike '*could not be read*'
         $r.Warnings | Should -BeLike "203.0.113.200: no usable output from 'esxcli network ip connection list'*"
         @($World.Commands -eq 'esxcli network ip connection list').Count | Should -Be 5 -Because 'it tries that host three times'
         $log = Get-Content $r.Log -Raw
@@ -255,16 +256,16 @@ Describe 'Results' {
         New-World
         $World.Nodes['203.0.113.200'].FailOnce = @('esxcli network ip connection list')
         $r = Invoke-PortTest
-        (Get-Test $r $A $W TCP 12443).Evidence | Should -BeLike '*Nothing listens there*'
+        (Get-Test $r $MA $W TCP 12443).Evidence | Should -BeLike '*Nothing listens there*'
         $r.Warnings | Should -BeNullOrEmpty
     }
     It 'takes the addresses that the ESX firewall allows into account' {
         New-World
-        $World.Blocked = "*>$A TCP 2233"
+        $World.Blocked = "*>$A TCP 2233", "*>$MA TCP 2233"
         $World.Nodes['192.0.2.101'].AllowedIp = '198.51.100.64/26, 192.0.2.5'
         $r = Invoke-PortTest
         (Get-Test $r $B $A TCP 2233).Result | Should -Be 'Blocked'
-        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Blocked'
+        (Get-Test $r $W $MA TCP 2233).Result | Should -Be 'Blocked'
         # Only the address that is not allowed needs the second capture
         $World.Commands -like "*pktcap-uw*--srcip $W --dstport 2233 *" | Should -Not -BeNullOrEmpty
         $World.Commands -like "*pktcap-uw*--srcip $B --dstport 2233 *" | Should -BeNullOrEmpty
@@ -272,14 +273,14 @@ Describe 'Results' {
     It 'captures in front of an ESX firewall that does not allow the port' {
         New-World
         $World.Nodes['192.0.2.101'].ClosedSets = @('rdt', 'cmmds')
-        $World.Blocked = "$B>$A TCP 1564", "$W>$A UDP 12345", "$A>$W UDP 12345"
+        $World.Blocked = "$B>$A TCP 1564", "$W>$MA UDP 12345", "$MA>$W UDP 12345"
         $r = Invoke-PortTest
         (Get-Test $r $B $A TCP 1564).Result | Should -Be 'Blocked'
-        (Get-Test $r $W $A UDP 12345).Result | Should -Be 'Blocked'
-        (Get-Test $r $W $A UDP 23451).Result | Should -Be 'Open'
+        (Get-Test $r $W $MA UDP 12345).Result | Should -Be 'Blocked'
+        (Get-Test $r $W $MA UDP 23451).Result | Should -Be 'Open'
         (Get-Test $r $B $A TCP 1565).Result | Should -Be 'Open'
         # The firewall of the source can also be the cause
-        $own = Get-Test $r $A $W UDP 12345
+        $own = Get-Test $r $MA $W UDP 12345
         $own.Result | Should -Be 'Unknown'; $own.Evidence | Should -BeLike '*(outbound)*'
 
         New-World
@@ -293,30 +294,44 @@ Describe 'Results' {
         $World.Blocked = '* TCP 2233'
         $World.Nodes['203.0.113.200'].Garbled = @($Command)
         $r = Invoke-PortTest
-        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Unknown'
+        (Get-Test $r $W $MA TCP 2233).Result | Should -Be 'Unknown'
         (Get-Test $r $A $B TCP 2233).Result | Should -Be 'Blocked'
     }
 }
 
 Describe 'vmkernel ports' {
-    It 'uses the witness port to the witness and the vSAN port between hosts' {
+    It 'uses the management port to the witness and the vSAN port between hosts' {
         New-World
-        $World.Nodes['192.0.2.101'].Ports[0].Types = @('witness')
         $r = Invoke-PortTest @{ PlanOnly = $true }
-        Get-Test $r '192.0.2.101' $W TCP 2233 | Should -Not -BeNullOrEmpty
-        Get-Test $r $W '192.0.2.101' TCP 2233 | Should -Not -BeNullOrEmpty
+        Get-Test $r $MA $W TCP 2233 | Should -Not -BeNullOrEmpty
+        Get-Test $r $W $MA TCP 2233 | Should -Not -BeNullOrEmpty
         Get-Test $r $A $W TCP 2233 | Should -BeNullOrEmpty
         Get-Test $r $A $B TCP 2233 | Should -Not -BeNullOrEmpty
-        Get-Test $r $B $W TCP 2233 | Should -Not -BeNullOrEmpty
-        # The firewall request has the vSAN address, not this one
-        $r.Warnings | Should -BeLike '*vmk0 uses 192.0.2.101 for witness traffic*'
+        Get-Test $r $MA $MB TCP 2233 | Should -BeNullOrEmpty
+        $r.Warnings | Should -BeNullOrEmpty
+    }
+    It 'warns when a host has no port for witness traffic, and tests what vSAN then uses' {
+        New-World
+        $World.Nodes['192.0.2.101'].Ports[0].Types = @()
+        $r = Invoke-PortTest @{ PlanOnly = $true }
+        Get-Test $r $A $W TCP 2233 | Should -Not -BeNullOrEmpty
+        Get-Test $r $MA $W TCP 2233 | Should -BeNullOrEmpty
+        Get-Test $r $MB $W TCP 2233 | Should -Not -BeNullOrEmpty
+        @($r.Warnings).Count | Should -Be 1
+        $r.Warnings | Should -BeLike 'esx-01a*no vmkernel port has the traffic type witness, so vmk2 (198.51.100.11)*'
+    }
+    It 'warns when the witness traffic uses an address that is not a management address' {
+        New-World
+        $World.Nodes['192.0.2.101'].Ports[0].Ip = '192.0.2.55'
+        $r = Invoke-PortTest @{ PlanOnly = $true }
+        $r.Warnings | Should -BeLike '*vmk0 uses 192.0.2.55 for witness traffic*not in the management addresses*'
     }
     It 'reports a host without vSAN and goes on with the others' {
         New-World
         $World.Nodes['192.0.2.101'].Ports[1].Types = @()
         $r = Invoke-PortTest @{ PlanOnly = $true }
         $r.Warnings | Should -BeLike '*esx-01a.example.com: no vmkernel port*'
-        Get-Test $r $B $W TCP 2233 | Should -Not -BeNullOrEmpty
+        Get-Test $r $MB $W TCP 2233 | Should -Not -BeNullOrEmpty
     }
 }
 
@@ -354,7 +369,7 @@ Describe 'Safety' {
         $World.Offline = @('192.0.2.201')
         $r = Invoke-PortTest
         $r.Warnings | Should -BeLike '*192.0.2.201: No SSH connection*'
-        Get-Test $r $A $W TCP 2233 | Should -Not -BeNullOrEmpty
+        Get-Test $r $MA $W TCP 2233 | Should -Not -BeNullOrEmpty
         $World.Closed | Should -Be 2
     }
     It 'asks once for another account when a host refuses the first' {
@@ -394,10 +409,10 @@ Describe 'Without a workbook' {
     }
     It 'finds a blocked port and writes the report' {
         New-World
-        $World.Blocked = @("$W>$A TCP 2233")
+        $World.Blocked = @("$W>$MA TCP 2233")
         $r = Invoke-PortTest ($Bare + @{ WitnessHost = '203.0.113.200' })
         @($r.Tests | Where-Object Result -EQ 'Blocked').Count | Should -Be 1
-        (Get-Test $r $W $A TCP 2233).Result | Should -Be 'Blocked'
+        (Get-Test $r $W $MA TCP 2233).Result | Should -Be 'Blocked'
         Split-Path $r.File -Leaf | Should -BeLike 'vsan-firewall-test-*.xlsx'
         Test-Path $r.File | Should -BeTrue
     }
@@ -460,11 +475,11 @@ Describe 'On screen' {
     }
     It 'shows red when something is blocked' {
         New-World
-        $World.Blocked = @("$W>$A TCP 2233")
+        $World.Blocked = @("$W>$MA TCP 2233")
         $s = Invoke-Screen 'y' @{ EsxHost = '192.0.2.101', '192.0.2.201'; WitnessHost = '203.0.113.200' }
         $s.Text | Should -Not -BeLike '*You need*'
         Get-Color $s '*BLOCKED*' | Should -Be 'Red'
-        $s.Text | Should -BeLike '*witness (203.0.113.200) -> esx-01a (198.51.100.11)*Blocked  TCP 2233*1 of * tests are blocked*'
+        $s.Text | Should -BeLike '*witness (203.0.113.200) -> esx-01a (192.0.2.101)*Blocked  TCP 2233*1 of * tests are blocked*'
         Get-Color $s '*OPEN*' | Should -Be 'Green'
         $s.Text | Should -Not -BeLike '*All OK*'
     }
@@ -472,7 +487,7 @@ Describe 'On screen' {
         param($What, $Text)
         New-World
         $hosts = '192.0.2.101', '192.0.2.201'
-        if ($What -like '*offline') { $World.Offline = @('192.0.2.201') } else { $World.WrongPort = @($B); $World.Blocked = @("$B>$W TCP 2233") }
+        if ($What -like '*offline') { $World.Offline = @('192.0.2.201') } else { $World.WrongPort = @($MB); $World.Blocked = @("$MB>$W TCP 2233") }
         $s = Invoke-Screen 'y' @{ EsxHost = $hosts; WitnessHost = '203.0.113.200' }
         Get-Color $s $Text | Should -Be 'Yellow'
         $s.Text | Should -Not -BeLike '*All OK*'

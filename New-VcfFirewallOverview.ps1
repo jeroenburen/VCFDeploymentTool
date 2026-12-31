@@ -58,8 +58,10 @@
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
 .NOTES
-    Version 1.6 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.7 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
+    1.7  Traffic between the hosts and the vSAN witness uses the management addresses of the hosts (witness traffic
+         separation). UDP 12345 and 23451 to the witness are Required. SDDC Manager and vCenter to the witness: 443, 902.
     1.6  Returns the names of vCenter, NSX and VCF Operations for Test-VcfHostConnectivity.ps1. The overview is the same.
     1.5  Hosts to witness: TCP 2233 and UDP 12321 are Required, TCP 12443 is added. -IncludeSameSubnet.
     1.4  Rules that stay within one subnet are left out. ESX management rules for the vSAN witness. Rules that are
@@ -83,9 +85,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.6'
+$ScriptVersion = '1.7'
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Set-WitnessTraffic.ps1')
 # The other side of the ESX management rules that also apply to a vSAN witness
 $WitnessPeers = 'vCenter Server Management IP address', 'Management Workstations', 'DNS Resolvers', 'NTP Server', 'Software Depot',
     'VCF Operations for Logs Management IP address', 'Microsoft Active Directory Domain Controllers', 'SNMP Management System'
@@ -510,7 +513,7 @@ function Test-SameSegment($Source, $Destination) {
 
 function Get-WitnessRule($Rule, [string]$Domain) {
     # The vSAN witness is an ESX host outside the cluster. Gives the ESX management rule with the witness in the place
-    # of the hosts, or nothing when the rule is not for a witness. Broadcom's list has only its vSAN traffic.
+    # of the hosts, or nothing when the rule is not for a witness. The port list has only its vSAN traffic and the rules for 902 and SDDC Manager.
     $hosts = 'ESX Management IP addresses'; $witness = 'vSAN Witness IP address'
     if ($Rule.product -notin 'ESX', 'vCenter' -or $Rule.condition.when -eq 'Auto Deploy is used') { return }
     $side, $other = if ($Rule.source -eq $hosts) { 'source', 'destination' } elseif ($Rule.destination -eq $hosts) { 'destination', 'source' } else { return }
@@ -571,6 +574,7 @@ function Merge-Rows($Rows, [string]$Column) {
 if (-not $RulesPath) { $RulesPath = Join-Path (Join-Path $PSScriptRoot 'firewall') 'vcf-9.1-firewall-rules.json' }
 $Script:Rules = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $RulesPath).ProviderPath) | ConvertFrom-Json
 $Script:Rules.rules = @($Script:Rules.rules) + @($Script:Rules.additionalRules | Where-Object { $_ })   # rules that Broadcom's list lacks
+Set-WitnessTraffic $Script:Rules
 if (-not $PSBoundParameters.ContainsKey('CustomRulesPath')) {
     $CustomRulesPath = Join-Path (Split-Path (Resolve-Path -LiteralPath $RulesPath).ProviderPath) 'custom-firewall-rules.json'
     if (-not (Test-Path -LiteralPath $CustomRulesPath)) { $CustomRulesPath = '' }
@@ -682,7 +686,7 @@ try {
             if ($filled.Count) { $warnings.Add("$key is Excluded, but the workbook has an address for it ($(Get-KeyCell $filled[0])). Use -IncludeProduct $key if it is deployed."); break }
         }
     }
-    if ($hasWitness) { $warnings.Add("The vSAN witness is an ESX host outside the cluster, usually on a third site. It needs the vSAN rules and the ESX management rules: filter Source and Destination on 'vSAN Witness', and do not forget the firewall of that site.") }
+    if ($hasWitness) { $warnings.Add("The vSAN witness is an ESX host outside the cluster, usually on a third site. It needs the witness traffic rules and the ESX management rules: filter Source and Destination on 'vSAN Witness', and do not forget the firewall of that site. The hosts use their management address (vmk0) for witness traffic, so vmk0 needs the traffic type witness.") }
     if ($moreClusters) { $warnings.Add("The workbook adds a cluster ('Deploy Cluster'). Its hosts and networks are not in this overview.") }
     if ($moreRacks) { $warnings.Add('The workload domain has several racks. Only the networks of the first rack are in this overview.') }
     if ($dualStack) { $warnings.Add('Dual stack is selected. This overview has only the IPv4 addresses.') }
