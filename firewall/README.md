@@ -29,9 +29,12 @@ The update names the corrections of rules that Broadcom changed or removed.
 `additionalRules` holds rules that this project added, with the same fields as `rules` and a `reference` to the source. Their `id` starts with `added-`. An update keeps them.
 
 - SFTP backup of SDDC Manager, NSX Manager, the VCF management services (the fleet components) and VCF Automation. Broadcom has only the rule for vCenter. The address and the port come from the SFTP settings in the workbook.
-- vSAN traffic from the hosts to the witness. Broadcom's port list has only the other direction, plus ICMP. TCP 2233 and UDP 12321 are Required, because other Broadcom documents ask for both directions. UDP 12345, UDP 23451 and TCP 12443 have the status Check.
+- Witness traffic from the hosts to the witness. Broadcom's port list has only the other direction, plus ICMP. TCP 2233 and UDP 12321, 12345 and 23451 are Required. TCP 12443 has the status Check.
+- vCenter (902) and SDDC Manager (443 and 902) to the witness. Broadcom has comparable rules for the ESX hosts, but does not name the witness.
 
-The ESX management rules for the vSAN witness are not in the file. The script derives them from Broadcom's rules for ESX hosts, for the endpoints in `$WitnessPeers`.
+Broadcom's list has the vSAN addresses of the hosts in the rules with the witness. With witness traffic separation, the default, `lib\Set-WitnessTraffic.ps1` replaces them with the management addresses when the scripts read the file. With `-SharedWitnessTraffic` the rules have the vSAN addresses. The file keeps Broadcom's own values, so that an update can compare them. A correction of your own still wins.
+
+The other ESX management rules for the vSAN witness are not in the file. The script derives them from Broadcom's rules for ESX hosts, for the endpoints in `$WitnessPeers`.
 
 ## Review after an update
 

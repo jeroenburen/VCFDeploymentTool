@@ -214,15 +214,40 @@ Describe 'SFTP backup' {
 
 Describe 'The vSAN witness' {
     BeforeAll { $result = Invoke-Overview -Names @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_witness_ip = '203.0.113.200'; input_mgmt_witness_dns1_ip = '203.0.113.4' } }
-    It 'has the vSAN rules in both directions' {
-        (Find-Rule $result 'vSAN Witness' 'ESX vSAN' '12321').Status | Should -Be 'Required'
-        $rule = Find-Rule $result 'ESX vSAN' 'vSAN Witness' '12321'
-        $rule.Status | Should -Be 'Required'
-        $rule.DestinationAddress | Should -Be '203.0.113.200'
-        (Find-Rule $result 'ESX vSAN' 'vSAN Witness' '2233').Status | Should -Be 'Required'
+    It 'has the witness traffic in both directions, from the management addresses of the hosts' {
+        foreach ($port in '2233', '12321', '12345', '23451') {
+            $to = Find-Rule $result 'ESX' 'vSAN Witness' $port; $from = Find-Rule $result 'vSAN Witness' 'ESX' $port
+            $to.Status | Should -Be 'Required'; $from.Status | Should -Be 'Required'
+            $to.SourceAddress | Should -BeLike '192.0.2.101*'; $from.DestinationAddress | Should -Be $to.SourceAddress
+            $to.DestinationAddress | Should -Be '203.0.113.200'
+        }
+        Find-Rule $result 'ESX' 'vSAN Witness' 'type 8 code 0' | Should -Not -BeNullOrEmpty
     }
-    It 'asks for a check of the ports that the sources do not agree on' {
-        foreach ($port in '12345', '23451', '12443') { (Find-Rule $result 'ESX vSAN' 'vSAN Witness' $port).Status | Should -Be 'Check' }
+    It 'has no witness traffic on the vSAN addresses' {
+        $result.Rules | Where-Object { 'vSAN Witness' -in $_.Source, $_.Destination -and 'ESX vSAN' -in $_.Source, $_.Destination } | Should -BeNullOrEmpty
+        Find-Rule $result 'ESX vSAN' 'ESX vSAN' '2233' | Should -Not -BeNullOrEmpty
+    }
+    It 'uses the vSAN addresses when the witness traffic is shared' {
+        $names = @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_witness_ip = '203.0.113.200' }
+        $shared = Invoke-Overview -Names $names -Parameters @{ SharedWitnessTraffic = $true }
+        foreach ($port in '2233', '12321', '12345', '23451', '12443') {
+            Find-Rule $shared 'ESX vSAN' 'vSAN Witness' $port | Should -Not -BeNullOrEmpty
+            Find-Rule $shared 'vSAN Witness' 'ESX vSAN' $port | Should -Not -BeNullOrEmpty
+        }
+        $shared.Rules | Where-Object { 'vSAN Witness' -in $_.Source, $_.Destination -and 'ESX' -in $_.Source, $_.Destination } | Should -BeNullOrEmpty
+        Find-Rule $shared 'SDDC Manager' 'vSAN Witness' '443' | Should -Not -BeNullOrEmpty
+        @($shared.Warnings -like 'Witness traffic is shared*').Count | Should -Be 1
+        @($result.Warnings -like 'Witness traffic separation is assumed*').Count | Should -Be 1
+    }
+    It 'asks for a check of the port that the sources do not agree on' {
+        (Find-Rule $result 'ESX' 'vSAN Witness' '12443').Status | Should -Be 'Check'
+    }
+    It 'has the management traffic of vCenter and SDDC Manager' {
+        foreach ($source in 'vCenter Server', 'SDDC Manager') {
+            (Find-Rule $result $source 'vSAN Witness' '443').Protocol | Should -Be 'TCP'
+            $rule = Find-Rule $result $source 'vSAN Witness' '902'
+            $rule.Status | Should -Be 'Required'; $rule.Protocol | Should -Be 'TCP, UDP'
+        }
     }
     It 'has the ESX management rules' {
         (Find-Rule $result 'vCenter Server' 'vSAN Witness' '443').Status | Should -Be 'Required'
@@ -233,7 +258,7 @@ Describe 'The vSAN witness' {
         (Find-Rule $result 'ESX' 'DNS*' '53').DestinationAddress | Should -Be '192.0.2.4'
     }
     It 'does not get the rules for hosts of the cluster' {
-        Find-Rule $result 'SDDC Manager' 'vSAN Witness' '*' | Should -BeNullOrEmpty
+        Find-Rule $result 'SDDC Manager' 'vSAN Witness' '22' | Should -BeNullOrEmpty
         Find-Rule $result 'ESX' 'vSAN Witness' '902' | Should -BeNullOrEmpty
     }
     It 'is named in the warnings, only when there is one' {
@@ -275,7 +300,7 @@ Describe 'Workbook choices' {
         $result = Invoke-Overview -Names $names
         (Find-Rule $result 'ESX' 'vCenter Server' '443').SourceAddress | Should -Be "192.0.2.101`n192.0.2.102`n203.0.113.101`n203.0.113.102"
         (Find-Rule $result 'ESX vMotion' 'ESX vMotion' '8000').SourceAddress | Should -Be "198.51.100.10-198.51.100.17`n203.0.113.128/26"
-        (Find-Rule $result 'vSAN Witness' 'ESX vSAN' '2233').SourceAddress | Should -Be 'MISSING: mgmt witness'
+        (Find-Rule $result 'vSAN Witness' 'ESX' '2233').SourceAddress | Should -Be 'MISSING: mgmt witness'
     }
     It 'treats Active Directory as <Status> when authentication is <Result>' -TestCases @(
         @{ Result = 'Included'; Provider = 'AD/LDAP'; Status = 'Required' }

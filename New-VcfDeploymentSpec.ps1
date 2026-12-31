@@ -76,6 +76,11 @@
 .PARAMETER Stretch
     Auto (default) follows vSAN Stretched Cluster on 'Configure Management Domain'. Include or Exclude override it.
 
+.PARAMETER SharedWitnessTraffic
+    For a stretched cluster without witness traffic separation: the ESX hosts talk to the vSAN witness from their vSAN
+    addresses. By default they use their management address (vmk0), as in the VCF design. Sets witnessTrafficSharedWithVsanTraffic
+    in the stretch spec to true. Use the same choice for New-VcfFirewallOverview.ps1.
+
 .PARAMETER Credential
     SSO administrator (for example administrator@vsphere.local) for SDDC Manager and vCenter.
     You are prompted when a live lookup needs it.
@@ -164,9 +169,10 @@
     Before bring-up: reads the ESX thumbprints, checks DNS and validates the installer spec.
 
 .NOTES
-    Version 1.4.1 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.5 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
     Change history:
+      1.5    -SharedWitnessTraffic: stretch spec without witness traffic separation. -Menu asks for it.
       1.4.1  JSON files indented with 4 spaces per level, the same on Windows PowerShell 5.1 and PowerShell 7.
       1.4    Hidden sheets are not read. Cells that are found neither by name nor by label are reported, also optional ones.
       1.3    The workbook is read by cell name, and by section and label for cells without a name, instead of by
@@ -207,6 +213,7 @@ param(
     [switch]$Overwrite,
     [ValidateSet('NewFleet', 'NewInstance', 'DeferredComponents')][string]$DeploymentOption,
     [ValidateSet('Auto', 'Include', 'Exclude')][string]$Stretch = 'Auto',
+    [switch]$SharedWitnessTraffic,
     [pscredential]$Credential,
     [string]$SddcManagerFqdn,
     [string]$VCenterFqdn,
@@ -224,7 +231,7 @@ param(
     [int]$TimeoutSeconds = 10
 )
 
-$ScriptVersion = '1.4.1'
+$ScriptVersion = '1.5'
 $Script:Cmdlet = $PSCmdlet
 
 function Show-VcfMenu {
@@ -269,6 +276,10 @@ function Show-VcfMenu {
     if ($t -in 'Installer', 'All') {
         $tz = & $ask 'Overlay transport zone name' 'overlay-tz-mgmt-nsxt'
         if ($tz -ne 'overlay-tz-mgmt-nsxt') { $p.OverlayTransportZoneName = $tz }
+    }
+    if ($t -in 'Stretch', 'All' -and -not (& $yes 'Witness traffic separation: do the hosts reach the vSAN witness from their management address (vmk0)? No = from their vSAN address' $true)) {
+        $p.SharedWitnessTraffic = $true
+        Write-Host '  Make the same choice for the firewall overview.' -ForegroundColor Yellow
     }
     $out = & $askPath 'Output folder' '.\vcf-specs'; if ($out -ne '.\vcf-specs') { $p.OutputFolder = $out }
     if (& $yes 'Overwrite the files of an earlier run? No = a new subfolder for every run' $false) { $p.Overwrite = $true }
@@ -1251,11 +1262,12 @@ function Build-StretchSpec {
     $vnsCell = Get-WbOption 'mgmt_vns_chosen' $CM 'NSX Network Connectivity for MGMT Workload Domain'
     $edge = $vnsCell.Value -match '^\s*Centralized'
     Add-Result 'Stretch spec' 'NSX Edge cluster' 'INFO' ("{0} = '{1}' -> isEdgeClusterConfiguredForMultiAZ {2}" -f $vnsCell.Where, $vnsCell.Value, "$edge".ToLower())
+    Add-Result 'Stretch spec' 'Witness traffic' 'INFO' $(if ($SharedWitnessTraffic) { 'shared with vSAN: the hosts use their vSAN addresses. Use -SharedWitnessTraffic for the firewall overview too' } else { 'separated: the hosts use their management addresses (vmk0). Use -SharedWitnessTraffic if you do not separate it' })
     $ci = Get-CidrInfo $cidr
     $spec = [ordered]@{
         hostSpecs                           = $hostSpecs
         witnessSpec                         = [ordered]@{ vsanIp = $wIp; fqdn = $wFqdn; vsanCidr = $wCidr }
-        witnessTrafficSharedWithVsanTraffic = $false
+        witnessTrafficSharedWithVsanTraffic = [bool]$SharedWitnessTraffic
         networkSpec                         = [ordered]@{
             nsxClusterSpec  = [ordered]@{
                 ipAddressPoolsSpec = @([ordered]@{ name = $poolName; description = 'AZ2 host TEP pool'

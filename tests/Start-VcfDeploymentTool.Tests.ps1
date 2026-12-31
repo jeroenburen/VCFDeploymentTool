@@ -30,7 +30,7 @@ Describe 'Start menu' {
         $record = '$PSBoundParameters.Script = $MyInvocation.MyCommand.Name; Add-Content "$PSScriptRoot/calls.json" ($PSBoundParameters | ConvertTo-Json -Compress); "RESULT OBJECT"'
         Copy-Item (Join-Path (Join-Path $Root 'lib') 'Read-Answer.ps1') (Join-Path $Fake 'lib')
         Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
-        Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct)`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
+        Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct, [switch]`$SharedWitnessTraffic)`n`$PSBoundParameters.SharedWitnessTraffic = [bool]`$SharedWitnessTraffic`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
         Set-Content (Join-Path $Fake 'Update-VcfFirewallRules.ps1') "param([string]`$InputPath, [string]`$SavePath, [switch]`$WhatIf)`n`$PSBoundParameters.WhatIf = [bool]`$WhatIf`n$record"
         Set-Content (Join-Path $Fake 'Test-VcfFirewallPorts.ps1') "param([string]`$WorkbookPath, [string]`$Domain, [string[]]`$EsxHost, [string]`$WitnessHost, [switch]`$IncludeSameSubnet, [switch]`$PlanOnly)`n`$PSBoundParameters.PlanOnly = [bool]`$PlanOnly; `$PSBoundParameters.IncludeSameSubnet = [bool]`$IncludeSameSubnet`n$record"
         Set-Content (Join-Path $Fake 'Test-VcfHostConnectivity.ps1') "param([string]`$WorkbookPath)`n$record"
@@ -55,7 +55,7 @@ Describe 'Start menu' {
             $screen | Should -Not -Match 'Command line for next time|RESULT OBJECT'
         }
         It 'returns to the menu, so several tasks can follow each other' {
-            [void](Invoke-StartMenu '1', '2', '', '', '', 'q')
+            [void](Invoke-StartMenu '1', '2', '', '', '', '', 'q')
             (Get-Call).Script | Should -Be @('New-VcfDeploymentSpec.ps1', 'New-VcfFirewallOverview.ps1')
         }
         It 'leaves the questions of the port test to that script' {
@@ -79,8 +79,9 @@ Describe 'Start menu' {
 
     Context 'Input for the firewall overview' {
         It 'suggests the workbook in the current folder and passes only what differs from the defaults' {
-            $screen = Invoke-StartMenu '2', '', '', '', 'q'
+            $screen = Invoke-StartMenu '2', '', '', '', '', 'q'
             $call = Get-Call
+            $call.SharedWitnessTraffic | Should -BeFalse
             $call.WorkbookPath | Should -Be 'pnp.xlsx'
             $call.PSObject.Properties.Name | Should -Not -Contain 'OutputFolder'
             $call.PSObject.Properties.Name | Should -Not -Contain 'IncludeProduct'
@@ -88,20 +89,24 @@ Describe 'Start menu' {
         }
         It 'asks again until the workbook exists and accepts a path in quotes' {
             Set-Content (Join-Path $Work "it's.xlsx") 'x'
-            $screen = Invoke-StartMenu '2', 'missing.xlsx', "`"it's.xlsx`"", '', '', 'q'
+            $screen = Invoke-StartMenu '2', 'missing.xlsx', "`"it's.xlsx`"", '', '', '', 'q'
             $screen | Should -Match 'Not found: missing.xlsx'
             $screen | Should -Match "-WorkbookPath 'it''s.xlsx'"
             (Get-Call).WorkbookPath | Should -Be "it's.xlsx"
         }
         It 'passes the output folder and extra products' {
-            $screen = Invoke-StartMenu '2', 'pnp.xlsx', 'out', 'products_dsm, products_vdefend', 'q'
+            $screen = Invoke-StartMenu '2', 'pnp.xlsx', 'out', 'products_dsm, products_vdefend', '', 'q'
             $call = Get-Call
             $call.OutputFolder | Should -Be 'out'
             $call.IncludeProduct | Should -Be @('products_dsm', 'products_vdefend')
             $screen | Should -Match "-OutputFolder 'out' -IncludeProduct 'products_dsm', 'products_vdefend'"
         }
+        It 'passes the choice for shared witness traffic' {
+            Invoke-StartMenu '2', '', '', '', 'n', 'q' | Should -Match "-WorkbookPath 'pnp.xlsx' -SharedWitnessTraffic"
+            (Get-Call).SharedWitnessTraffic | Should -BeTrue
+        }
         It 'shows an error of the script and returns to the menu' {
-            Invoke-StartMenu '2', '', '', 'wrong', 'q' | Should -Match 'Firewall overview stopped: Unknown product'
+            Invoke-StartMenu '2', '', '', 'wrong', '', 'q' | Should -Match 'Firewall overview stopped: Unknown product'
         }
     }
 
@@ -132,9 +137,18 @@ Describe 'Start menu' {
             $screen | Should -Not -Match 'stopped:'
             @(Get-ChildItem (Join-Path $Work 'vcf-specs') -Recurse -Filter '*.json').Count | Should -Be 1
         }
+        It 'asks for the witness traffic of the stretch spec' {
+            Remove-Item (Join-Path $Work 'pnp.xlsx')
+            Copy-Item (Join-Path $Root 'New-VcfDeploymentSpec.ps1') $Fake -Force
+            New-TestWorkbook -Path (Join-Path $Work 'pnp.xlsx') -Changes @{}
+            # Workbook, task 3, no connection, no separation, output folder, overwrite, copies without passwords, run
+            Invoke-StartMenu '1', '', '3', 'n', 'n', '', '', '', 'y', 'q' | Should -Match "-Task 'Stretch' -Offline -SharedWitnessTraffic"
+            $json = Get-ChildItem (Join-Path $Work 'vcf-specs') -Recurse -Filter '*.json'
+            Get-Content $json.FullName -Raw | Should -Match '"witnessTrafficSharedWithVsanTraffic": +true'
+        }
         It 'uses parameters that the firewall overview has' {
             $real = (Get-Command (Join-Path $Root 'New-VcfFirewallOverview.ps1')).Parameters.Keys
-            foreach ($p in 'WorkbookPath', 'OutputFolder', 'IncludeProduct') { $real | Should -Contain $p }
+            foreach ($p in 'WorkbookPath', 'OutputFolder', 'IncludeProduct', 'SharedWitnessTraffic') { $real | Should -Contain $p }
         }
     }
 }
