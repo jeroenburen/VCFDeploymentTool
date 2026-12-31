@@ -228,6 +228,8 @@ Install-Module Posh-SSH -Scope CurrentUser
     -DnsName nsx01.example.com, nsx01a.example.com, ops01a.example.com
 ```
 
+These are the tests VCF_007 (ping) and VCF_008 (DNS) of Broadcom's verification workbook, with some more checks. VCF_008 asks for a lookup from a client, so the computer where you run the script does the DNS tests too, with its own DNS settings.
+
 The script logs in to every ESX host, and the vSAN witness when there is one, with SSH. It changes nothing there. SSH has to be enabled, as for the firewall port test.
 
 | Test | What each host does |
@@ -247,7 +249,7 @@ With a workbook the script also checks whether DNS gives the planned address, an
 
 The report is `vcf-specs\<domain>-connectivity-test-<date>.xlsx`, with a `.log` file that has the output of the hosts.
 
-> Tried on two real ESX hosts without a workbook, with all tests OK. A failing test and a run with a workbook have only been tried on simulated hosts. Only IPv4 addresses are tested.
+> Version 1.0 was tried on two real ESX hosts without a workbook, with all tests OK. A failing test and a run with a workbook have only been tried on simulated hosts. Only IPv4 addresses are tested.
 
 ## Not supported yet
 

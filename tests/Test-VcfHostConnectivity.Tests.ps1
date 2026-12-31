@@ -26,6 +26,7 @@ BeforeAll {
             Broken   = @()        # DNS servers that answer with SERVFAIL
             Ping     = '3 packets transmitted, 3 packets received, 0% packet loss round-trip min/avg/max = 0.201/0.262/0.330 ms'
             Style    = 'esx'      # or bind or busybox: the format of nslookup
+            NoClientDns = $false  # the computer that runs the script finds nothing
             Offline  = @(); Garbled = @()
             Commands = New-Object System.Collections.Generic.List[string]
             Closed   = 0
@@ -49,6 +50,7 @@ BeforeAll {
         if ($reverse) { return $(if ($w.Style -eq 'esx') { "Server: $Server Address: $Server$port $arpa name = $answer" } else { "$arpa name = $answer." }) }
         return "Server: $Server Address: $Server$port Name: $Query Address: $answer"
     }
+    function Global:Get-LocalAnswer([string]$Query) { if ($Global:World.NoClientDns) { "can't resolve $Query" } else { Get-SimLookup $Query 'client' } }
     function Global:Get-SimOutput([string]$Address, [string]$Command) {
         $w = $Global:World
         foreach ($g in $w.Garbled) { if ($Command -like $g) { return '' } }
@@ -95,7 +97,7 @@ BeforeAll {
     function Get-Test($Result, [string]$Type, [string]$Query, [string]$Server = '*') { @($Result.Tests | Where-Object { $_.Type -eq $Type -and $_.Query -eq $Query -and $_.Server -like $Server }) }
 }
 AfterAll {
-    Remove-Item Function:\New-SSHSession, Function:\Remove-SSHSession, Function:\Get-SimOutput, Function:\Get-SimLookup -ErrorAction SilentlyContinue
+    Remove-Item Function:\New-SSHSession, Function:\Remove-SSHSession, Function:\Get-SimOutput, Function:\Get-SimLookup, Function:\Get-LocalAnswer -ErrorAction SilentlyContinue
     Remove-Variable World -Scope Global -ErrorAction SilentlyContinue
 }
 
@@ -106,8 +108,8 @@ Describe 'With a workbook' {
         @($r.Hosts | ForEach-Object Address) | Should -Be '192.0.2.101', '192.0.2.201', '203.0.113.200'
         @($r.Tests | Where-Object Type -EQ 'DNS' | ForEach-Object Role | Sort-Object -Unique) | Should -Be 'NSX Manager A', 'NSX Manager VIP', 'vCenter', 'VCF Operations node A'
         @($r.Tests | Where-Object Result -NE 'OK') | Should -BeNullOrEmpty
-        # 3 hosts: 4 names on 2 servers in both directions, and a ping
-        $r.Tests.Count | Should -Be (3 * (4 * 2 * 2 + 1))
+        # 3 hosts: 4 names on 2 servers in both directions, and a ping. This computer: 4 names in both directions.
+        $r.Tests.Count | Should -Be (3 * (4 * 2 * 2 + 1) + 4 * 2)
         (Get-Test $r 'DNS' 'vc01.example.com')[0].Evidence | Should -BeLike '192.0.2.10, as in the workbook*'
         # The other nodes are empty, which is right for a deployment with one node
         $r.Warnings | Should -BeNullOrEmpty
@@ -152,7 +154,7 @@ Describe 'Results' {
         param($Style)
         New-World; $World.Style = $Style
         $r = Invoke-Test
-        $r.Tests.Count | Should -Be (2 * (3 * 2 * 2 + 1))
+        $r.Tests.Count | Should -Be (2 * (3 * 2 * 2 + 1) + 3 * 2)
         @($r.Tests | Where-Object Result -NE 'OK') | Should -BeNullOrEmpty
         (Get-Test $r 'DNS' 'nsx01.example.com')[0].Evidence | Should -Be '192.0.2.20.'
         (Get-Test $r 'Reverse DNS' '192.0.2.20')[0].Evidence | Should -Be 'nsx01.example.com.'
@@ -179,6 +181,15 @@ Describe 'Results' {
         New-World; $World.Broken = @('192.0.2.5')
         (Get-Test (Invoke-Test) 'DNS' 'vc01.example.com' '192.0.2.5')[0].Evidence | Should -BeLike '*SERVFAIL*'
     }
+    It 'also looks up the names from this computer' {
+        New-World; $World.NoClientDns = $true
+        $r = Invoke-Test
+        $mine = @($r.Tests | Where-Object { $_.Node.Name -eq 'This computer' })
+        $mine.Query | Should -Be 'ops01a.example.com', 'nsx01.example.com', 'vc01.example.com' -Because 'there is no address to look up'
+        $mine.Result | Select-Object -Unique | Should -Be 'Failed'
+        @($r.Tests | Where-Object { $_.Node.Name -ne 'This computer' -and $_.Result -ne 'OK' }) | Should -BeNullOrEmpty
+        $r.Warnings | Should -BeNullOrEmpty
+    }
     It 'wants the same name back for an address' {
         New-World
         $World.Records['ops01a.example.com'] = '192.0.2.10'; $World.Records.Remove('vc01.example.com'); $World.Records['old.example.com'] = '192.0.2.20'; $World.Records.Remove('nsx01.example.com')
@@ -202,12 +213,12 @@ Describe 'Results' {
     It 'gives Unknown, not Failed, when a command gives no output' {
         New-World; $World.Garbled = @('*nslookup*')
         $r = Invoke-Test
-        ($r.Tests | Where-Object Type -EQ 'DNS').Result | Select-Object -Unique | Should -Be 'Unknown'
+        ($r.Tests | Where-Object { $_.Type -eq 'DNS' -and $_.Node.Name -ne 'This computer' }).Result | Select-Object -Unique | Should -Be 'Unknown'
         ($r.Tests | Where-Object Type -EQ 'Ping').Evidence | Should -BeLike '*no address to ping*'
         New-World; $World.Garbled = @('*dns server list')
-        ((Invoke-Test).Tests | Where-Object Type -EQ 'DNS').Evidence | Should -BeLike '*could not be read*'
+        ((Invoke-Test).Tests | Where-Object { $_.Type -eq 'DNS' -and $_.Node.Name -ne 'This computer' }).Evidence | Should -BeLike '*could not be read*'
         New-World; $World.Servers = ''
-        ((Invoke-Test).Tests | Where-Object Type -EQ 'DNS').Evidence | Should -BeLike '*has no DNS server*'
+        ((Invoke-Test).Tests | Where-Object { $_.Type -eq 'DNS' -and $_.Node.Name -ne 'This computer' }).Evidence | Should -BeLike '*has no DNS server*'
     }
 }
 

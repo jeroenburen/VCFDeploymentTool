@@ -3,12 +3,16 @@
     Tests from every ESX host whether it can ping vCenter and find vCenter, NSX Manager and VCF Operations in DNS.
 
 .DESCRIPTION
-    Logs in to the ESX hosts with SSH and runs these tests on each host:
+    Does the tests VCF_007 (ping) and VCF_008 (DNS) of Broadcom's verification workbook, and some more. Logs in to the
+    ESX hosts with SSH and runs these tests on each host:
 
       DNS          Looks up every name on every DNS server that the host uses. Each server is a separate test, because
                    the host hides a broken server when the other one works.
       Reverse DNS  Looks up the address and checks that it gives the same name. VCF needs both.
       Ping         Pings vCenter three times, on the address that the host found in DNS.
+
+    The computer where you run the script does the DNS and Reverse DNS tests too, with its own DNS settings. That is what
+    VCF_008 asks: a lookup from a client.
 
     With a Planning and Preparation Workbook the hosts, names and addresses come from the workbook. The script then also
     checks whether DNS gives the planned address and whether the hosts use the planned DNS servers. Without a workbook you
@@ -75,8 +79,9 @@
     Without a workbook.
 
 .NOTES
-    Version 1.0
+    Version 1.1
 
+    1.1  Also looks up the names from the computer where the script runs.
     1.0  First version.
 #>
 [CmdletBinding()]
@@ -95,7 +100,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0'
+$ScriptVersion = '1.1'
 foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1', 'Esx-Ssh.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
 
 #region ---------- Tests ----------
@@ -111,7 +116,7 @@ function Get-LookupCommand([string[]]$Queries, [string]$Server) {
 }
 function Invoke-Lookup($Tests) {
     # Runs the lookups on all hosts at the same time, one DNS server per host after the other. Gives every test its Answer.
-    $queues = @($Tests | Where-Object { $_.Server } | Group-Object { $_.Node.Address } | ForEach-Object { , @($_.Group | Group-Object Server) })
+    $queues = @($Tests | Where-Object { $_.Server -and $_.Node -ne $local } | Group-Object { $_.Node.Address } | ForEach-Object { , @($_.Group | Group-Object Server) })
     for ($i = 0; $i -lt ($queues | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum; $i++) {
         $jobs = @(foreach ($queue in $queues) {
                 if ($i -ge $queue.Count) { continue }
@@ -123,6 +128,30 @@ function Invoke-Lookup($Tests) {
             foreach ($line in ((Receive-Remote $job.Job) -split "`r?`n")) { if ($line -match '^@@ (\S+) ?(.*)$') { $answers[$Matches[1]] = $Matches[2].Trim() } }
             foreach ($t in $job.Tests) { $t.Answer = "$($answers[$t.Query])" }
         }
+    }
+}
+if (-not (Get-Command Get-LocalAnswer -ErrorAction SilentlyContinue)) {   # the tests have their own
+    function Get-LocalAnswer([string]$Query) {
+        # Looks up a name or an address with the DNS settings of this computer. The answer looks like that of nslookup.
+        # Not nslookup itself, because its output is translated on a computer that is not in English.
+        try {
+            if ($null -eq (ConvertTo-IPNumber $Query)) {
+                $found = @([System.Net.Dns]::GetHostAddresses($Query) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { "Address: $($_.IPAddressToString)" })
+                if ($found.Count) { return "Name: $Query $($found -join ' ')" }
+            }
+            else {
+                $name = [System.Net.Dns]::GetHostEntry([System.Net.IPAddress]::Parse($Query)).HostName
+                if ($name -and $name -ne $Query) { return "$Query.in-addr.arpa name = $name" }
+            }
+        }
+        catch { Write-Verbose "$Query`: $($_.Exception.Message)" }
+        return "can't resolve $Query"
+    }
+}
+function Invoke-LocalLookup($Tests) {
+    foreach ($t in $Tests) {
+        $t.Answer = Get-LocalAnswer $t.Query
+        $Script:Log.Add("=== $(Get-Date -Format 'HH:mm:ss') $($t.Node.Name), lookup of $($t.Query)"); $Script:Log.Add($t.Answer)
     }
 }
 function ConvertFrom-Lookup([string]$Text) {
@@ -233,7 +262,7 @@ function Write-TestResult($Tests, $Nodes, [bool]$Complete) {
         $t = $group.Group[0]
         $where = if ($group.Count -eq $tested -and $tested -gt 1) { "all $tested hosts" } else { @($group.Group | ForEach-Object { & $short $_.Node.Name }) -join ', ' }
         Write-Host ('  {0,-9}' -f $t.Result) -ForegroundColor $color[$t.Result] -NoNewline
-        Write-Host "$($t.Type) $($t.Role) $($t.Query)$(if ($t.Server) { " on DNS server $($t.Server)" }), from $where"
+        Write-Host "$($t.Type) $($t.Role) $($t.Query)$(if ($t.Server -and $t.Node -ne $local) { " on DNS server $($t.Server)" }), from $where"
         Write-Host "           $($t.Evidence)" -ForegroundColor DarkGray
     }
 
@@ -255,7 +284,8 @@ if ($askInput) {
     Write-Host ''
     Write-Host "Ping and DNS test $ScriptVersion" -ForegroundColor Cyan
     Write-Host '  Tests from every ESX host whether it can ping vCenter, and whether it finds vCenter, NSX Manager and VCF'
-    Write-Host '  Operations in DNS. The script logs in to the hosts with SSH and changes nothing there.'
+    Write-Host '  Operations in DNS. The script logs in to the hosts with SSH and changes nothing there. This computer does the'
+    Write-Host '  DNS test too.'
     Write-Host ''
     Write-Host '  You need   SSH enabled on the hosts, and an account for it (usually root).'
     Write-Host '  Result     Colored results on screen and an Excel report.'
@@ -275,6 +305,7 @@ if ($askInput) {
 $warnings = New-Object System.Collections.Generic.List[string]
 $nodes = New-Object System.Collections.Generic.List[object]
 $tests = New-Object System.Collections.Generic.List[object]
+$local = [pscustomobject]@{ Address = ''; Name = 'This computer'; IsWitness = $false; Connection = $null; DnsRead = $true; DnsServers = @('its own settings'); Problem = '' }
 $Script:Log = New-Object System.Collections.Generic.List[string]
 
 # What to look for: Role, Name and the planned Address
@@ -346,14 +377,15 @@ try {
     }
     $ready = @($nodes | Where-Object { $_.Connection })
 
-    if ($ready.Count -and $lookups.Count) {
-        Write-Host "Looking up $($lookups.Count) name(s) in DNS from $($ready.Count) host(s)" -ForegroundColor Cyan
-        foreach ($node in $ready) {
+    if ($lookups.Count) {
+        Write-Host "Looking up $($lookups.Count) name(s) in DNS from $($ready.Count) host(s) and this computer" -ForegroundColor Cyan
+        foreach ($node in $ready + $local) {
             foreach ($server in $(if ($node.DnsServers) { $node.DnsServers } else { '' })) {
                 foreach ($target in $lookups) { $t = New-Test $node 'DNS' $target $target.Name $server; $t.Expected = $target.Address; $tests.Add($t) }
             }
         }
         Invoke-Lookup $tests
+        Invoke-LocalLookup @($tests | Where-Object { $_.Node -eq $local })
         foreach ($t in $tests) { Resolve-Lookup $t }
 
         # The other way around, for the address that this server gives and otherwise the planned one
@@ -364,6 +396,7 @@ try {
             })
         if ($reverse.Count) {
             Invoke-Lookup $reverse
+            Invoke-LocalLookup @($reverse | Where-Object { $_.Node -eq $local })
             foreach ($t in $reverse) { Resolve-Lookup $t; $tests.Add($t) }
         }
     }
@@ -395,15 +428,15 @@ $typeRank = @{ Ping = 0; DNS = 1; 'Reverse DNS' = 2 }
 $sorted = @($tests | Sort-Object { $rank[$_.Result] }, { $typeRank[$_.Type] }, { $_.Node.Name }, Server, Role)
 
 $resultRows = New-Object System.Collections.Generic.List[object]
-$resultRows.Add(@('Result', 'Test', 'ESX host', 'Component', 'Name or address', 'DNS server', 'Evidence'))
+$resultRows.Add(@('Result', 'Test', 'From', 'Component', 'Name or address', 'DNS server', 'Evidence'))
 foreach ($t in $sorted) { $resultRows.Add(@(@{ Text = $t.Result; Style = $style[$t.Result] }, $t.Type, $t.Node.Name, $t.Role, $t.Query, $t.Server, $t.Evidence)) }
 
 $hostRows = New-Object System.Collections.Generic.List[object]
 $hostRows.Add(@('Host', 'SSH address', 'Role', 'DNS servers', 'OK', 'Failed', 'Check', 'Unknown', 'Problem'))
-foreach ($node in $nodes) {
+foreach ($node in $nodes.ToArray() + @(if ($lookups.Count) { $local })) {
     $mine = @($tests | Where-Object { $_.Node -eq $node })
     $n = @{}; foreach ($name in $rank.Keys) { $n[$name] = @($mine | Where-Object { $_.Result -eq $name }).Count }
-    $hostRows.Add(@($node.Name, $node.Address, $(if ($node.IsWitness) { 'Witness' } else { 'ESX host' }), ($node.DnsServers -join ', '), [int]$n.OK, [int]$n.Failed, [int]$n.Check, [int]$n.Unknown, $node.Problem))
+    $hostRows.Add(@($node.Name, $node.Address, $(if ($node -eq $local) { 'Client' } elseif ($node.IsWitness) { 'Witness' } else { 'ESX host' }), ($node.DnsServers -join ', '), [int]$n.OK, [int]$n.Failed, [int]$n.Check, [int]$n.Unknown, $node.Problem))
 }
 
 $summary = New-Object System.Collections.Generic.List[object]
