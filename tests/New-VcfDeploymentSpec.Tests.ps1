@@ -173,6 +173,11 @@ Describe 'Stretch spec' {
         $hosts.hostName | Should -Be @('az2-esx01.example.com', 'az2-esx03.example.com', 'az2-esx04.example.com')
         $hosts.id | Should -Be @(1, 3, 4 | ForEach-Object { "00000000-0000-4000-8000-00000000000$_" })
     }
+    It 'separates the witness traffic, unless you choose otherwise' {
+        $spec.witnessTrafficSharedWithVsanTraffic | Should -BeFalse
+        $shared = Invoke-SpecScript -Parameters @{ Task = 'Stretch'; SharedWitnessTraffic = $true }
+        (Read-Json $shared.StretchSpec).clusterUpdateSpec.clusterStretchSpec.witnessTrafficSharedWithVsanTraffic | Should -BeTrue
+    }
     It 'has the witness and the AZ2 TEP pool' {
         $spec.witnessSpec.fqdn | Should -Be 'witness01.example.com'
         $spec.witnessSpec.vsanIp | Should -Be '203.0.113.200'

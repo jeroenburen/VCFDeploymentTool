@@ -26,7 +26,8 @@
       Not tested  A host could not be reached or has no suitable vmkernel port.
 
     Traffic between hosts uses the vmkernel port that vSAN reports as 'vsan'. Traffic to the witness uses the
-    port with the type 'witness', in VCF the management port vmk0. The script warns when a host has no such port;
+    port with the type 'witness', in VCF the management port vmk0. The script warns when a host has no such port,
+    unless you use -SharedWitnessTraffic;
     vSAN then uses the 'vsan' port, and so does the test. The witness itself always uses its 'vsan' port.
 
     The script changes no settings on the hosts and writes no files there. It uses only tools that ESX has. A capture
@@ -67,6 +68,11 @@
 .PARAMETER IncludeSameSubnet
     Also tests between hosts in one subnet. No firewall sees that traffic; use it to try the script.
 
+.PARAMETER SharedWitnessTraffic
+    For a stretched cluster without witness traffic separation: the ESX hosts talk to the vSAN witness from their vSAN
+    addresses. By default they use their management address (vmk0), as in the VCF design. The test always uses the port
+    that vSAN uses; this choice decides which rules and addresses it is compared with.
+
 .PARAMETER ListenSeconds
     How long to listen for normal vSAN traffic before the test. Default: 10.
 
@@ -102,6 +108,7 @@
     Version 1.6
 
     1.6  Expects the traffic to the witness on the management address of the hosts (witness traffic separation).
+         -SharedWitnessTraffic for a cluster without that separation.
     1.5  Tries again when a host answers with an error, such as 'Unable to get connection list'.
     1.4  Explains itself and asks for the input when it is started without hosts and workbook. Results in color.
     1.3  Does not use the command tr on the hosts, because its output is empty on ESX 9.0.2. Logs all error output.
@@ -121,6 +128,7 @@ param(
     [switch]$Force,
     [switch]$AcceptHostKey,
     [switch]$IncludeSameSubnet,
+    [switch]$SharedWitnessTraffic,
     [ValidateRange(5, 120)][int]$ListenSeconds = 10,
     [string]$OutputFolder = (Join-Path (Get-Location) 'vcf-specs'),
     [string]$CustomRulesPath
@@ -512,7 +520,7 @@ if ($WorkbookPath) {
     # The rules come from the overview, so the numbers are the same as in the overview of this workbook
     Write-Host 'Reading the firewall rules for the workbook' -ForegroundColor Cyan
     $temp = Join-Path ([IO.Path]::GetTempPath()) "vcf-firewall-$([guid]::NewGuid())"
-    $options = @{ WorkbookPath = $WorkbookPath; OutputFolder = $temp; IncludeSameSubnet = $IncludeSameSubnet }
+    $options = @{ WorkbookPath = $WorkbookPath; OutputFolder = $temp; IncludeSameSubnet = $IncludeSameSubnet; SharedWitnessTraffic = $SharedWitnessTraffic }
     if ($PSBoundParameters.ContainsKey('CustomRulesPath')) { $options.CustomRulesPath = $CustomRulesPath }
     try { $overview = & (Join-Path $PSScriptRoot 'New-VcfFirewallOverview.ps1') @options 6>$null }
     finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
@@ -539,7 +547,7 @@ else {
     $folder = Join-Path $PSScriptRoot 'firewall'
     $list = [IO.File]::ReadAllText((Join-Path $folder 'vcf-9.1-firewall-rules.json')) | ConvertFrom-Json
     $list.rules = @($list.rules) + @($list.additionalRules | Where-Object { $_ })
-    Set-WitnessTraffic $list
+    Set-WitnessTraffic $list $SharedWitnessTraffic
     if (-not $PSBoundParameters.ContainsKey('CustomRulesPath')) {
         $CustomRulesPath = Join-Path $folder 'custom-firewall-rules.json'
         if (-not (Test-Path -LiteralPath $CustomRulesPath)) { $CustomRulesPath = '' }
@@ -615,8 +623,14 @@ try {
         $used = @(if ($node.IsWitness) { @{ List = 'witness'; Traffic = 'vsan'; Text = 'witness' } } else { @{ List = 'vsan'; Traffic = 'vsan'; Text = 'vSAN' }; if ($WitnessHost) { @{ List = 'management'; Traffic = 'witness'; Text = 'management' } } })
         foreach ($use in $used) {
             $ports = @(Get-TrafficPort $node $use.Traffic)
-            if ($use.Traffic -eq 'witness' -and $ports.Count -and -not @($ports | Where-Object { $_.Types -contains 'witness' }).Count) {
-                $warnings.Add("$($node.Name): no vmkernel port has the traffic type witness, so $($ports[0].Name) ($($ports[0].Address)) also carries the witness traffic. The firewall rules expect it on the management port, usually vmk0. The test uses $($ports[0].Name), as vSAN does.")
+            $separate = @($ports | Where-Object { $_.Types -contains 'witness' }).Count -gt 0
+            if ($use.Traffic -eq 'witness' -and $SharedWitnessTraffic) {
+                # The vSAN port is already checked
+                if ($separate) { $warnings.Add("$($node.Name): $($ports[0].Name) ($($ports[0].Address)) has the traffic type witness, so the witness traffic is not shared with vSAN. The firewall rules of -SharedWitnessTraffic have the wrong address for this host.") }
+                continue
+            }
+            if ($use.Traffic -eq 'witness' -and $ports.Count -and -not $separate) {
+                $warnings.Add("$($node.Name): no vmkernel port has the traffic type witness, so $($ports[0].Name) ($($ports[0].Address)) also carries the witness traffic. The firewall rules expect it on the management port, usually vmk0. The test uses $($ports[0].Name), as vSAN does. If this is what you want, use -SharedWitnessTraffic, also for the firewall overview.")
                 continue
             }
             foreach ($port in $ports) {

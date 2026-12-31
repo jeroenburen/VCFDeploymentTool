@@ -18,9 +18,10 @@
     .\Start-VcfDeploymentTool.ps1
 
 .NOTES
-    Version 1.4
+    Version 1.5
 
     Change history:
+      1.5  Firewall overview: with or without witness traffic separation.
       1.4  Ping and DNS test.
       1.3  The firewall port test asks its own questions.
       1.2  Firewall port test.
@@ -52,6 +53,8 @@ $Tasks = @(@(
             if ($folder -ne '.\vcf-specs') { $parameters.OutputFolder = $folder }
             $products = @((Read-Answer 'Products that the workbook does not mention, if you deploy them: products_dsm, products_live_recovery, products_private_ai, products_vdefend (Enter = none)') -split '[,\s]+' | Where-Object { $_ })
             if ($products) { $parameters.IncludeProduct = $products }
+            Write-Host '  Only for a stretched cluster. y: the hosts reach the vSAN witness from their management address (vmk0). n: from their vSAN address.' -ForegroundColor Gray
+            if ((Read-Answer 'Witness traffic separation? Same choice as for the stretch JSON (y/n)' 'y') -match '^n') { $parameters.SharedWitnessTraffic = $true }
             $parameters
         }
     }

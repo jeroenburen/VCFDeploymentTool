@@ -227,6 +227,18 @@ Describe 'The vSAN witness' {
         $result.Rules | Where-Object { 'vSAN Witness' -in $_.Source, $_.Destination -and 'ESX vSAN' -in $_.Source, $_.Destination } | Should -BeNullOrEmpty
         Find-Rule $result 'ESX vSAN' 'ESX vSAN' '2233' | Should -Not -BeNullOrEmpty
     }
+    It 'uses the vSAN addresses when the witness traffic is shared' {
+        $names = @{ mgmt_stretched_cluster_result = 'Included'; input_mgmt_witness_ip = '203.0.113.200' }
+        $shared = Invoke-Overview -Names $names -Parameters @{ SharedWitnessTraffic = $true }
+        foreach ($port in '2233', '12321', '12345', '23451', '12443') {
+            Find-Rule $shared 'ESX vSAN' 'vSAN Witness' $port | Should -Not -BeNullOrEmpty
+            Find-Rule $shared 'vSAN Witness' 'ESX vSAN' $port | Should -Not -BeNullOrEmpty
+        }
+        $shared.Rules | Where-Object { 'vSAN Witness' -in $_.Source, $_.Destination -and 'ESX' -in $_.Source, $_.Destination } | Should -BeNullOrEmpty
+        Find-Rule $shared 'SDDC Manager' 'vSAN Witness' '443' | Should -Not -BeNullOrEmpty
+        @($shared.Warnings -like 'Witness traffic is shared*').Count | Should -Be 1
+        @($result.Warnings -like 'Witness traffic separation is assumed*').Count | Should -Be 1
+    }
     It 'asks for a check of the port that the sources do not agree on' {
         (Find-Rule $result 'ESX' 'vSAN Witness' '12443').Status | Should -Be 'Check'
     }

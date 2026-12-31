@@ -32,7 +32,7 @@ The update names the corrections of rules that Broadcom changed or removed.
 - Witness traffic from the hosts to the witness. Broadcom's port list has only the other direction, plus ICMP. TCP 2233 and UDP 12321, 12345 and 23451 are Required. TCP 12443 has the status Check.
 - vCenter (902) and SDDC Manager (443 and 902) to the witness. Broadcom has comparable rules for the ESX hosts, but does not name the witness.
 
-Broadcom's list has the vSAN addresses of the hosts in the rules with the witness. VCF uses witness traffic separation, so `lib\Set-WitnessTraffic.ps1` replaces them with the management addresses when the scripts read the file. The file keeps Broadcom's own values, so that an update can compare them. A correction of your own still wins.
+Broadcom's list has the vSAN addresses of the hosts in the rules with the witness. With witness traffic separation, the default, `lib\Set-WitnessTraffic.ps1` replaces them with the management addresses when the scripts read the file. With `-SharedWitnessTraffic` the rules have the vSAN addresses. The file keeps Broadcom's own values, so that an update can compare them. A correction of your own still wins.
 
 The other ESX management rules for the vSAN witness are not in the file. The script derives them from Broadcom's rules for ESX hosts, for the endpoints in `$WitnessPeers`.
 

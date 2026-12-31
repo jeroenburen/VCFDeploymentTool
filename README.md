@@ -125,7 +125,18 @@ Rules that stay within one subnet do not cross a firewall and are left out; the 
 
 The vSAN witness is also an ESX host. For a stretched cluster the overview has its witness traffic rules and its ESX management rules: vCenter, SDDC Manager, DNS, NTP, management workstations, software depot, syslog, Active Directory and SNMP. Do not forget the firewall of the witness site.
 
-VCF separates the witness traffic from the vSAN traffic (witness traffic separation). The hosts talk to the witness from their management address (vmk0), so the witness rules have the management addresses of the hosts and not their vSAN addresses. The stretch JSON has the same choice: `witnessTrafficSharedWithVsanTraffic` is `false`.
+### Witness traffic separation
+
+The workbook does not say whether a stretched cluster separates the witness traffic from the vSAN traffic. The scripts assume that it does, as in the VCF design. For a cluster without it, use `-SharedWitnessTraffic`:
+
+| | Default | `-SharedWitnessTraffic` |
+|---|---|---|
+| Hosts reach the witness from | their management address (vmk0) | their vSAN address |
+| Stretch JSON, `witnessTrafficSharedWithVsanTraffic` | `false` | `true` |
+| Witness rules in the firewall overview | management addresses of the hosts | vSAN addresses of the hosts |
+| Firewall port test warns about | a host without a port for witness traffic | a host with one |
+
+The scripts do not share the choice, so make the same one for `New-VcfDeploymentSpec.ps1`, `New-VcfFirewallOverview.ps1` and `Test-VcfFirewallPorts.ps1`. The menus ask for it. The report of the JSON files and the Summary sheet of the overview show which one was used.
 
 An address that belongs in the workbook but is empty is written as `MISSING`. An address that is not a workbook value, such as a management workstation, is written as `TO FILL IN`.
 
@@ -188,7 +199,7 @@ You need:
 - TCP 22 from your computer to the hosts and the witness.
 - Permission from the network or security team: the test can look like a port scan.
 
-Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the port with the type `witness`, which is the management port vmk0 in VCF. When a host has no such port, vSAN uses the vSAN port; the script then warns and tests that port. It also warns when the address of a port is not in the workbook, because the firewall request is then wrong too.
+Every host tells which vmkernel port vSAN uses. Traffic to the witness uses the port with the type `witness`, which is the management port vmk0 in VCF. When a host has no such port, vSAN uses the vSAN port; the script then warns, unless you use [`-SharedWitnessTraffic`](#witness-traffic-separation), and tests that port. It also warns when the address of a port is not in the workbook, because the firewall request is then wrong too.
 
 | Result | Meaning |
 |---|---|

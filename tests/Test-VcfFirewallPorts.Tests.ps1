@@ -320,6 +320,17 @@ Describe 'vmkernel ports' {
         @($r.Warnings).Count | Should -Be 1
         $r.Warnings | Should -BeLike 'esx-01a*no vmkernel port has the traffic type witness, so vmk2 (198.51.100.11)*'
     }
+    It 'expects the vSAN port when the witness traffic is shared, <How> a workbook' -TestCases @(@{ How = 'with'; More = @{} }, @{ How = 'without'; More = @{ WorkbookPath = $null; EsxHost = '192.0.2.101', '192.0.2.201'; WitnessHost = '203.0.113.200' } }) {
+        param($How, $More)
+        New-World
+        $World.Nodes['192.0.2.101'].Ports[0].Types = @()
+        $r = Invoke-PortTest ($More + @{ PlanOnly = $true; SharedWitnessTraffic = $true })
+        Get-Test $r $A $W TCP 2233 | Should -Not -BeNullOrEmpty
+        Get-Test $r $W $A TCP 2233 | Should -Not -BeNullOrEmpty
+        # The other host does separate it
+        @($r.Warnings).Count | Should -Be 1
+        $r.Warnings | Should -BeLike 'esx-01b*vmk0 (192.0.2.201) has the traffic type witness*'
+    }
     It 'warns when the witness traffic uses an address that is not a management address' {
         New-World
         $World.Nodes['192.0.2.101'].Ports[0].Ip = '192.0.2.55'
