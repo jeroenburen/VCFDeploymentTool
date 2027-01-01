@@ -21,6 +21,9 @@
     workbook) or TO FILL IN (it is not a workbook value). Rules inside one appliance or cluster are left out, and so
     are rules with all their addresses in one subnet of the workbook.
 
+    With -NsxPolicy the overview gets a sheet NSX rules, and the same rules are written as JSON for the NSX Policy API. They
+    allow the management VMs of VCF only the traffic they need, also inside one VLAN. This needs a vDefend license.
+
     Hidden sheets are not read. The overview names the products that the visible sheets do not mention.
 
     The workbook is read from the saved cell values, so save it in Excel first. The script makes no network
@@ -56,15 +59,32 @@
     addresses. By default they use their management address (vmk0), as in the VCF design. Use the same choice as for the
     stretch spec of New-VcfDeploymentSpec.ps1. It counts for both domains.
 
+.PARAMETER NsxPolicy
+    Micro-segmentation of the VCF management VMs with the NSX Distributed Firewall (vDefend). Default: None.
+      Monitor  The last rules allow and log all other traffic. Start with this one.
+      Block    The last rules block and log all other traffic. The JSON is only written when every address is known.
+
+.PARAMETER NsxVCenter
+    The last rules for vCenter: Exclude (default, no last rules), Monitor or Block. Leave vCenter in the exclusion list of NSX
+    until the other VMs work with Block.
+
+.PARAMETER NsxAllowIncomplete
+    Also writes the JSON for Block when rules miss an address. The traffic of those rules is then blocked.
+
 .EXAMPLE
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx
 
 .EXAMPLE
     .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -IncludeProduct products_dsm, products_vdefend
 
-.NOTES
-    Version 1.7 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+.EXAMPLE
+    .\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -NsxPolicy Monitor
 
+.NOTES
+    Version 1.8 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+
+    1.8  -NsxPolicy: rules for micro-segmentation of the management VMs, as a sheet and as JSON for the NSX Policy API.
+         BGP and BFD between the NSX Edge nodes and the physical switches.
     1.7  Traffic between the hosts and the vSAN witness uses the management addresses of the hosts (witness traffic
          separation). UDP 12345 and 23451 to the witness are Required. SDDC Manager and vCenter to the witness: 443, 902.
          -SharedWitnessTraffic for a cluster without that separation.
@@ -88,14 +108,18 @@ param(
     [string[]]$IncludeProduct = @(),
     [string[]]$ExcludeProduct = @(),
     [switch]$IncludeSameSubnet,
-    [switch]$SharedWitnessTraffic
+    [switch]$SharedWitnessTraffic,
+    [ValidateSet('None', 'Monitor', 'Block')][string]$NsxPolicy = 'None',
+    [ValidateSet('Exclude', 'Monitor', 'Block')][string]$NsxVCenter = 'Exclude',
+    [switch]$NsxAllowIncomplete
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.7'
+$ScriptVersion = '1.8'
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Write-Xlsx.ps1')
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Set-WitnessTraffic.ps1')
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'Nsx-Policy.ps1')
 # The other side of the ESX management rules that also apply to a vSAN witness
 $WitnessPeers = 'vCenter Server Management IP address', 'Management Workstations', 'DNS Resolvers', 'NTP Server', 'Software Depot',
     'VCF Operations for Logs Management IP address', 'Microsoft Active Directory Domain Controllers', 'SNMP Management System'
@@ -313,11 +337,11 @@ function Get-KeyValue([string]$Key) {
     if ($Key -match '^(ip|fqdn)_\w+_esxi_hosts$') { $value = @($names | ForEach-Object { Get-Name $_ } | Where-Object { $_ }) -join ',' }
     else { $value = $names | ForEach-Object { Get-Name $_ } | Select-Object -First 1 }
     # The address of an Edge node is filled in with its prefix length
-    if ($Key -match '_nsx_en\d$') { $value = "$value".Split('/')[0] }
+    if ($Key -match '_nsx_en\d(_uplink\d\d)?$') { $value = "$value".Split('/')[0] }
     # This address has a cell in the workbook, but no name
     if (-not $value -and $Key -eq 'ip_vcfa_sr' -and -not $Script:Deferred -and $Script:VcfaRuntimeCell) { $value = Get-Cell $Script:VcfaRuntimeCell.Sheet $Script:VcfaRuntimeCell.Cell }
     if (-not $value -and $Key -match '^ip_') { return Get-KeyValue ($Key -replace '^ip_', 'fqdn_') }
-    if (-not $value -and $Key -match '_ip$' -and $Key -notmatch '_pool_(start|end)_ip$') { return Get-KeyValue ($Key -replace '(_host\d+)_mgmt_ip$', '$1_ip' -replace '_ip$', '_fqdn') }
+    if (-not $value -and $Key -match '_ip$' -and $Key -notmatch '_pool_(start|end)_ip$|_peer_ip$') { return Get-KeyValue ($Key -replace '(_host\d+)_mgmt_ip$', '$1_ip' -replace '_ip$', '_fqdn') }
     return $value
 }
 function Add-NotFound([string]$Key, [string[]]$Names) {
@@ -356,6 +380,8 @@ function Get-InputNames([string]$Key) {
         '^(logs_vip|vidb_vip|net_nodea)$' { "flt_${name}_$x"; break }
         '^(mgmt|wld)_esxi_hosts$' { $d = $Matches[1]; foreach ($n in 1..16) { "${d}_az1_host${n}_$(if ($x -eq 'ip') { 'mgmt_ip' } else { 'fqdn' })" }; break }
         '^(mgmt|wld)_nsx_(en\d)$' { "$($Matches[1])_az1_$($Matches[2])_mgmt_cidr"; break }
+        '^(mgmt|wld)_nsx_(en\d)_(uplink\d\d)$' { "$($Matches[1])_az1_$($Matches[2])_$($Matches[3])_interface_cidr"; break }
+        '^(mgmt|wld)_(tor\d)_peer$' { "$($Matches[1])_az1_$($Matches[2])_peer_ip"; break }
         '^(mgmt|wld)_supvr_api$' { "$($Matches[1])_supvr_api_server_fqdn"; break }
         '^(mgmt|wld)_(vmotion|vsan)_pool_(start|end)$' { "$($Matches[1])_az1_$(if ("$($Matches[1])_$($Matches[2])" -eq 'wld_vsan') { 'principal_storage' } else { $Matches[2] })_pool_$($Matches[3])_ip"; break }
         default {
@@ -379,6 +405,7 @@ function Get-KeyCell([string]$Key) {
 
 function Get-Az2Keys([string]$Key) {
     # Named ranges of the second availability zone that belong to a key of the first.
+    if ($Key -match '^ip_(mgmt|wld)_(tor\d)_peer$') { if ($Script:Stretched[$Matches[1]]) { "$($Matches[1])_az2_$($Matches[2])_peer_ip" }; return }
     if ($Key -notmatch '^(ip|subnet)_(mgmt|wld)_(esxi_hosts|esxi_mgmt|vmotion|vsan|host_overlay)(_pool_start|_pool_end)?$') { return }
     $d = $Matches[2]; $what = $Matches[3]; $pool = $Matches[4]
     if (-not $Script:Stretched[$d]) { return }
@@ -556,6 +583,16 @@ function Get-RuleDomains($Rule) {
 #region ---------- Merge ----------
 function Join-Unique($Values, [string]$Separator = "`n") { return (@($Values | Where-Object { $_ } | Select-Object -Unique) -join $Separator) }
 
+function Get-Labels($Entries) {
+    # The same endpoint has several names; use the one that occurs most
+    $label = @{}
+    foreach ($group in ($Entries | ForEach-Object { $_.Source; $_.Destination } | Group-Object Id)) {
+        $name = ($group.Group | Group-Object Name | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | Select-Object -First 1).Name
+        $label[$group.Name] = $name -creplace '\s+(Management )?IP address(es)?$', '' -replace '\s+Management$', ''
+    }
+    return $label
+}
+
 function Get-PortOrder([string]$Port) { $n = 0; if ([int]::TryParse(($Port -replace '\D.*$', ''), [ref]$n)) { return $n }; return 99999 }
 
 function Merge-Rows($Rows, [string]$Column) {
@@ -613,7 +650,7 @@ try {
     $sftpPort = Get-Input 'input_sftp_server_port'
 
     # One entry per rule, domain, protocol and port
-    $entries = New-Object System.Collections.Generic.List[object]
+    $entries = New-Object System.Collections.Generic.List[object]; $allEntries = New-Object System.Collections.Generic.List[object]
     $internal = 0; $sameSegment = @{}; $hasWitness = $false
     foreach ($rule in $Script:Rules.rules) {
         if ($rule.scope -ne 'network') { $internal++; continue }
@@ -631,20 +668,17 @@ try {
                 if ($sftpPort -and $destination.Id -eq 'input_sftp_server|Shared' -and "$ports" -eq '22') { $ports = $sftpPort }
                 foreach ($protocol in $r.protocols) {
                     foreach ($port in $ports) {
+                        $entry = [pscustomobject]@{ Domain = $domain; Source = $source; Destination = $destination; Protocol = $protocol; Port = "$port"; Open = $condition.Open; Deployment = $condition.Deployment; Remarks = $remarks; Purpose = $r.purpose; Product = $r.product; RuleId = $r.id }
+                        $allEntries.Add($entry)
                         if ($same -and -not $IncludeSameSubnet) { $sameSegment[($domain, $source.Id, $destination.Id, $protocol, $port -join '|')] = $true; continue }
-                        $entries.Add([pscustomobject]@{ Domain = $domain; Source = $source; Destination = $destination; Protocol = $protocol; Port = "$port"; Open = $condition.Open; Deployment = $condition.Deployment; Remarks = $remarks; Purpose = $r.purpose; Product = $r.product; RuleId = $r.id })
+                        $entries.Add($entry)
                     }
                 }
             }
         }
     }
 
-    # The same endpoint has several names; use the one that occurs most
-    $label = @{}
-    foreach ($group in ($entries | ForEach-Object { $_.Source; $_.Destination } | Group-Object Id)) {
-        $name = ($group.Group | Group-Object Name | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | Select-Object -First 1).Name
-        $label[$group.Name] = $name -creplace '\s+(Management )?IP address(es)?$', '' -replace '\s+Management$', ''
-    }
+    $label = Get-Labels $entries
 
     # The same flow occurs under several products. It is needed as soon as one of them needs it without a condition.
     $rows = foreach ($group in ($entries | Group-Object { $_.Domain, $_.Source.Id, $_.Destination.Id, $_.Protocol, $_.Port -join '|' })) {
@@ -702,6 +736,27 @@ try {
     $missing = @($endpoints | Where-Object { $_.Address -match 'MISSING:' })
     if ($missing.Count) { $warnings.Add("$($missing.Count) endpoint(s) miss an address that belongs in the workbook. See MISSING on the Endpoints sheet.") }
     $servers = @(Get-Servers)
+
+    $nsx = $null; $nsxSteps = @(1); $nsxGaps = @(); $nsxJson = $false
+    if ($NsxPolicy -ne 'None') {
+        # Rules inside one subnet count here. Labels of the other sheets come first, so that the names are the same.
+        $nsxLabel = Get-Labels $allEntries; foreach ($id in $label.Keys) { $nsxLabel[$id] = $label[$id] }
+        $nsxComponents = Get-NsxComponents $Script:Deferred
+        $nsx = Get-NsxRules $allEntries $nsxLabel $nsxComponents $NsxPolicy $NsxVCenter
+        if (@($nsx.Rules | Where-Object { $_.Step -eq 2 }).Count) { $nsxSteps = 1, 2 }
+        $nsxGaps = @($nsx.Rules | Where-Object { $_.Enabled -and $_.InJson -in 'No', 'Partly' })
+        $blocks = 'Block' -in $NsxPolicy, $NsxVCenter
+        $nsxJson = -not ($blocks -and $nsxGaps.Count -and -not $NsxAllowIncomplete)
+        if ($nsxGaps.Count) {
+            $text = "$($nsxGaps.Count) NSX rule(s) that you need miss an address or a port, see the column Missing on the sheet NSX rules."
+            $warnings.Add($(if (-not $nsxJson) { "$text The JSON for NSX is not written, because Block would stop this traffic. Fill in the addresses in the workbook or in custom-firewall-rules.json, or use -NsxAllowIncomplete." }
+                    elseif ($blocks) { "$text NSX blocks that traffic." } else { "$text They are not, or not completely, in the JSON. Fill them in before you use Block." }))
+        }
+        $open = @($nsx.Rules | Where-Object { $_.InJson -eq 'Disabled' }).Count
+        if ($open) { $warnings.Add("$open NSX rule(s) depend on a condition that the workbook does not know. They are in the JSON, but disabled. Enable the ones you need in NSX.") }
+        if (-not $Script:Products['products_vdefend'].Shared) { $warnings.Add('The Distributed Firewall needs vDefend, and in NSX 9.1 a License Hub for its license. Add -IncludeProduct products_vdefend for the firewall rules of the License Hub.') }
+        if ($Script:Deferred -and -not (Test-Product 'products_mgmt_nsx_edge' 'Mgmt')) { $warnings.Add('The workbook deploys VCF Operations and VCF Automation on a specific port group or NSX segment, but it has no NSX Edge cluster for the management domain. An NSX segment needs one.') }
+    }
 }
 finally { $Script:Zip.Dispose() }
 
@@ -731,6 +786,18 @@ $endpointRows.Add(@('Endpoint', 'Domain', 'Address', 'Fill in at', 'Type', 'Note
 $typeText = @{ workbook = 'In the workbook'; manual = 'Part of VCF, not in the workbook'; external = 'Outside VCF'; cluster = 'Inside a cluster'; loopback = 'Inside an appliance' }
 foreach ($e in $endpoints) { $endpointRows.Add(@($e.Name, $domainText[$e.Domain], (& $addressCell $e.Address), $e.Where, $typeText[$e.Type], $e.Note, $e.Aliases)) }
 
+$nsxRows = New-Object System.Collections.Generic.List[object]
+if ($nsx) {
+    $nsxRows.Add(@('No.', 'Step', 'Status', 'Source', 'Source address', 'Destination', 'Destination address', 'Services', 'Action', 'Log', 'Condition', 'Purpose', 'Remarks', 'In JSON', 'Missing', 'Category', 'NSX rule ID'))
+    $inJson = { param($v) if (-not $nsxJson) { 'Not written' } else { $v } }
+    $n = 0
+    foreach ($r in $nsx.Rules) {
+        $n++
+        $nsxRows.Add(@($n, $r.Step, @{ Text = $r.Status; Style = $statusStyle[$r.Status] }, ($r.Source.Name -replace '^VCF - '), (& $addressCell $r.Source.Address), ($r.Destination.Name -replace '^VCF - '), (& $addressCell $r.Destination.Address), $r.Services,
+                $(if ($r.Action -eq 'DROP') { @{ Text = 'Drop'; Style = 7 } } else { 'Allow' }), $(if ($r.Logged) { 'Yes' } else { 'No' }), $r.Condition, $r.Purpose, $r.Remarks, (& $inJson $r.InJson), $r.Gaps, $r.Category, $r.Id))
+    }
+}
+
 $count = @{}; foreach ($s in 'Required', 'Check', 'Decide') { $count[$s] = @($rows | Where-Object { $_.Status -eq $s }).Count }
 $incomplete = @($rows | Where-Object { $_.Addresses -ne 'Complete' }).Count
 $yesNo = { param($v) if ($v) { 'Yes' } else { 'No' } }
@@ -756,6 +823,17 @@ $summary.Add(@(@{ Text = 'Decide'; Style = 6 }, $count.Decide, 'Applies only if 
 $summary.Add(@(@{ Text = 'Address to fill in'; Style = 7 }, $incomplete, 'Rules, of any status, with an address that is not complete. See the Endpoints sheet.'))
 $summary.Add(@('Left out: same subnet', [int]$sameSegment.Count, 'Combinations of source, destination, protocol and port that stay within one subnet, so no firewall sees them.'))
 $summary.Add(@())
+if ($nsx) {
+    $nsxText = @{ Exclude = 'No last rules. Leave vCenter in the exclusion list of NSX'; Monitor = 'Monitor: all other traffic is allowed and logged'; Block = 'Block: all other traffic is blocked and logged' }
+    $summary.Add((& $h 'Micro-segmentation with NSX'))
+    $summary.Add(@('Last rules', $nsxText[$NsxPolicy]))
+    $summary.Add(@('Last rules for vCenter', $nsxText[$NsxVCenter]))
+    $summary.Add(@('Management VMs', (@($nsxComponents.List | ForEach-Object { $_.Name }) -join ', ')))
+    $summary.Add(@('Rules', [int]$nsx.Rules.Count, 'See the sheet NSX rules. It also has the traffic inside one subnet, which the sheet Rules leaves out.'))
+    if ($nsxSteps.Count -gt 1) { $summary.Add(@('Steps', '1: the components on VLANs, after bring-up. 2: VCF Operations, VCF Automation, License Server and VCF Operations for Networks, after their segment exists.')) }
+    if ($nsx.DeploymentOnly) { $summary.Add(@('Left out: deployment only', [int]$nsx.DeploymentOnly, 'Flows that are only needed during the deployment. Use Block after everything is deployed.')) }
+    $summary.Add(@())
+}
 $summary.Add((& $h 'Warnings'))
 if ($warnings.Count) { foreach ($w in $warnings) { $summary.Add(@($w)) } } else { $summary.Add(@('None')) }
 $summary.Add(@())
@@ -782,15 +860,25 @@ $prefix = if ($domainName) { $domainName -replace '[^\w.-]', '_' } else { 'vcf' 
 $base = Join-Path (Resolve-Path -LiteralPath $OutputFolder).ProviderPath "$prefix-firewall-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $file = "$base.xlsx"; $i = 1
 while (Test-Path -LiteralPath $file) { $i++; $file = "$base-$i.xlsx" }
-Write-Xlsx $file @(
+$nsxFiles = @()
+if ($nsxJson) {
+    foreach ($step in $nsxSteps) {
+        $nsxFile = $file -replace '\.xlsx$', $(if ($nsxSteps.Count -eq 1) { '-nsx.json' } elseif ($step -eq 1) { '-nsx-1-core.json' } else { '-nsx-2-fleet.json' })
+        [IO.File]::WriteAllText($nsxFile, (ConvertTo-NsxJson (ConvertTo-NsxInfra $nsx.Rules $step)), (New-Object System.Text.UTF8Encoding($false)))
+        $nsxFiles += $nsxFile
+    }
+}
+Write-Xlsx $file @(@(
     @{ Name = 'Summary'; Rows = $summary; Widths = 34, 14, 14, 14, 90 }
     @{ Name = 'Rules'; HeaderRow = $true; Rows = $ruleRows; Widths = 6, 10, 13, 26, 30, 26, 30, 10, 18, 13, 32, 40, 36, 11, 20, 27 }
     @{ Name = 'Conditions'; HeaderRow = $true; Rows = $conditionRows; Widths = 60, 8, 20, 80 }
     @{ Name = 'Endpoints'; HeaderRow = $true; Rows = $endpointRows; Widths = 36, 13, 36, 40, 30, 60, 50 }
-)
+    if ($nsx) { @{ Name = 'NSX rules'; HeaderRow = $true; Rows = $nsxRows; Widths = 6, 6, 10, 30, 32, 30, 32, 28, 9, 6, 32, 40, 36, 11, 36, 14, 40 } }
+))
 
 foreach ($w in $warnings) { Write-Host "  [WARN] $w" -ForegroundColor Yellow }
 Write-Host "  $($rows.Count) rules: $($count.Required) required, $($count.Check) to check, $($count.Decide) to decide; $incomplete with an address to fill in. $($sameSegment.Count) flows within one subnet are left out."
 Write-Host "  $file"
-[pscustomobject]@{ File = $file; Rules = $rows; SameSubnet = $sameSegment.Count; Endpoints = $endpoints; Servers = $servers; Products = $Script:Products; Warnings = @($warnings) }
+foreach ($f in $nsxFiles) { Write-Host "  $f" }
+[pscustomobject]@{ File = $file; Rules = $rows; SameSubnet = $sameSegment.Count; Endpoints = $endpoints; Servers = $servers; Products = $Script:Products; Warnings = @($warnings); NsxRules = @($nsx.Rules | Where-Object { $_ }); NsxFiles = $nsxFiles }
 #endregion

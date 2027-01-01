@@ -368,6 +368,149 @@ Describe 'Own rules and corrections' {
     }
 }
 
+Describe 'BGP of the NSX Edge nodes' {
+    It 'has the uplinks and the switches, without prefix length and with the second zone' {
+        $names = @{ mgmt_vns_result = 'Included'; mgmt_stretched_cluster_result = 'Included'; input_mgmt_az1_tor1_peer_ip = '198.51.100.129'; input_mgmt_az1_tor2_peer_ip = '198.51.100.137'; input_mgmt_az2_tor1_peer_ip = '198.51.100.145'; input_mgmt_az2_tor2_peer_ip = '' }
+        foreach ($x in @('en1_uplink01', 130), @('en1_uplink02', 138), @('en2_uplink01', 131), @('en2_uplink02', 139)) { $names["input_mgmt_az1_$($x[0])_interface_cidr"] = "198.51.100.$($x[1])/29" }
+        $result = Invoke-Overview -Names $names
+        $rule = Find-Rule $result 'NSX Edge BGP uplinks' 'Top of Rack switches*' '179'
+        $rule.Status | Should -Be 'Required'
+        $rule.SourceAddress | Should -Be "198.51.100.130`n198.51.100.138`n198.51.100.131`n198.51.100.139"
+        $rule.DestinationAddress | Should -Be "198.51.100.129`n198.51.100.137`n198.51.100.145`nMISSING: mgmt az2 tor2 peer"
+        Find-Rule $result 'Top of Rack switches*' 'NSX Edge BGP uplinks' '179' | Should -Not -BeNullOrEmpty
+        (Find-Rule $result 'NSX Edge BGP uplinks' 'Top of Rack switches*' '3784').Condition | Should -Be 'BFD is used for BGP'
+        $result.Warnings | Should -Not -Match 'peer_fqdn'
+    }
+    It 'is not there without Edge nodes' { Find-Rule (Invoke-Overview) '*' '*' '179' | Should -BeNullOrEmpty }
+}
+
+Describe 'Micro-segmentation with NSX' {
+    BeforeAll {
+        # The design with an overlay segment: VCF Operations and VCF Automation come after bring-up, in their own subnet
+        $fleet = @{
+            mgmt_domain_ops_automation_later_chosen = 'Selected'; mgmt_vns_result = 'Included'; flt_logs_result = 'Included'; input_region_ntp1_server = '192.0.2.5'
+            input_mgmt_az1_mgmt_vm_gateway_cidr = '192.0.2.1/27'; input_flt_vidb_vip_ip = '192.0.2.91'; input_flt_logs_vip_ip = '192.0.2.92'; input_flt_ic_ip = '192.0.2.93'; input_flt_sr_ip = '192.0.2.94'
+            input_flt_def_vcf_operations_virtual_ip = '203.0.113.130'; input_flt_def_vcf_operations_nodea_ip = '203.0.113.131'; input_flt_def_vcf_operations_nodeb_ip = '203.0.113.132'; input_flt_def_vcf_operations_nodec_ip = '203.0.113.133'
+            input_flt_def_vcf_operations_lc_ip = '203.0.113.134'; input_flt_def_vcf_operations_proxy_ip = '192.0.2.25'; input_flt_def_vcf_operations_az1_vcf_mgmt_gateway_cidr = '203.0.113.129/26'
+        }
+        function Invoke-Nsx([hashtable]$Parameters = @{}, [hashtable]$Names = @{}) { $all = $fleet.Clone(); foreach ($k in $Names.Keys) { $all[$k] = $Names[$k] }; if (-not $Parameters.NsxPolicy) { $Parameters = $Parameters + @{ NsxPolicy = 'Monitor' } }; Invoke-Overview -Names $all -Parameters $Parameters }
+        function Read-Nsx([string]$Path) {
+            # The objects of the JSON, by id
+            $json = Get-Content $Path -Raw | ConvertFrom-Json
+            $found = @{ Service = @{}; Group = @{}; Policy = @{}; Rule = @{} }
+            foreach ($c in $json.children) {
+                if ($c.resource_type -eq 'ChildService') { $found.Service["/infra/services/$($c.Service.id)"] = $c.Service; continue }
+                foreach ($x in $c.children) {
+                    if ($x.resource_type -eq 'ChildGroup') { $found.Group["/infra/domains/default/groups/$($x.Group.id)"] = $x.Group; continue }
+                    $found.Policy[$x.SecurityPolicy.id] = $x.SecurityPolicy
+                    foreach ($rule in $x.SecurityPolicy.children.Rule) { $found.Rule.ContainsKey($rule.id) | Should -BeFalse; $found.Rule[$rule.id] = $rule }
+                }
+            }
+            return $found
+        }
+        $nsx = Invoke-Nsx
+        $core = Read-Nsx $nsx.NsxFiles[0]; $second = Read-Nsx $nsx.NsxFiles[1]
+    }
+    It 'writes nothing for NSX without -NsxPolicy, and changes no other rules' {
+        $plain = Invoke-Overview -Names $fleet
+        $plain.NsxFiles.Count | Should -Be 0; $plain.NsxRules.Count | Should -Be 0
+        $text = { param($r) $r.Rules | ForEach-Object { $_.Status, $_.Source, $_.Destination, $_.Protocol, $_.Port -join '|' } }
+        (& $text $nsx) | Should -Be (& $text $plain)
+    }
+    It 'writes one file per step' {
+        $nsx.NsxFiles | Split-Path -Leaf | Should -Match '^test-m01-firewall-\d{8}-\d{6}-nsx-(1-core|2-fleet)\.json$'
+        @((Invoke-Overview -Parameters @{ NsxPolicy = 'Monitor' }).NsxFiles).Count | Should -Be 1
+    }
+    It 'refers only to groups and services in the same file' {
+        foreach ($file in $core, $second) {
+            foreach ($rule in $file.Rule.Values) {
+                foreach ($path in @($rule.source_groups) + @($rule.destination_groups)) { if ($path -ne 'ANY') { $file.Group.Keys | Should -Contain $path } }
+                foreach ($path in $rule.services) { if ($path -ne 'ANY') { $file.Service.Keys | Should -Contain $path } }
+            }
+            foreach ($group in $file.Group.Values) { $group.expression[0].ip_addresses | Should -Match '^[\d.]+([-/][\d.]+)?$' }
+        }
+    }
+    It 'has the traffic inside one subnet that the sheet Rules leaves out' {
+        Find-Rule $nsx 'SDDC Manager' 'vCenter Server' '443' | Should -BeNullOrEmpty
+        $core.Rule['sddc-manager-to-vcenter-mgmt'].services | Should -Contain '/infra/services/vcf-tcp-443'
+    }
+    It 'puts the rules with a fleet component in the second step' {
+        $second.Rule.Keys | Should -Contain 'operations-to-vcenter-mgmt'
+        $core.Rule.Keys | Should -Not -Match '^operations|to-operations'
+        $second.Group['/infra/domains/default/groups/vcf-operations'].expression[0].ip_addresses | Should -Be '203.0.113.130-203.0.113.133'
+    }
+    It 'uses the whole node pool as source for the VCF management services' {
+        $sources = $core.Group['/infra/domains/default/groups/vcf-management-services'].expression[0].ip_addresses
+        foreach ($address in '192.0.2.70-192.0.2.84', '192.0.2.91', '192.0.2.92') { $sources | Should -Contain $address }
+        $core.Rule.Values.source_groups | Should -Not -Match 'identity-broker|for-logs'
+        $core.Rule.Keys | Should -Contain 'management-services-internal'
+    }
+    It 'allows and logs everything else with Monitor, and leaves vCenter and NSX Manager out' {
+        foreach ($id in 'last-core-from', 'last-core-to') { $core.Rule[$id].action | Should -Be 'ALLOW'; $core.Rule[$id].logged | Should -BeTrue }
+        $last = $core.Group['/infra/domains/default/groups/vcf-segmented-core'].expression[0].ip_addresses
+        $last | Should -Contain '192.0.2.10'
+        $last | Should -Not -Match '^192\.0\.2\.(11|2[0-3])$'
+        $core.Rule.Keys | Should -Not -Contain 'last-vcenter-to'
+        foreach ($rule in $nsx.NsxRules) { $rule.Source.Id -match 'nsx-manager' -and $rule.Destination.Id -match 'esx|nsx-manager' | Should -BeFalse }
+    }
+    It 'reads the last rules after all others' {
+        foreach ($file in $core, $second) {
+            $last = $file.Policy.Values | Where-Object { $_.id -like 'vcf-last-*' }; $others = $file.Policy.Values | Where-Object { $_.id -notlike 'vcf-last-*' }
+            $last.category | Should -Be 'Application'
+            ($others.sequence_number | Measure-Object -Maximum).Maximum | Should -BeLessThan ($last.sequence_number | Measure-Object -Minimum).Minimum
+        }
+        $core.Policy['vcf-last-core'].sequence_number | Should -BeGreaterThan $second.Policy['vcf-step2-application'].sequence_number
+    }
+    It 'disables a rule with an open question' {
+        $rule = $core.Rule.Values | Where-Object { $_.id -like 'vcenter-mgmt-to-sftp-backup-server-if-*' }
+        $rule.disabled | Should -BeTrue
+        $rule.notes | Should -BeLike 'Enable when: *'
+    }
+    It 'names what is missing, and does not write the JSON for Block' {
+        $rule = $nsx.NsxRules | Where-Object Id -EQ 'management-workstations-to-sddc-manager'
+        $rule.InJson | Should -Be 'No'; $rule.Gaps | Should -Be 'TO FILL IN: Management Workstations'
+        $core.Rule.Keys | Should -Not -Contain $rule.Id
+        $block = Invoke-Nsx @{ NsxPolicy = 'Block' }
+        $block.NsxFiles.Count | Should -Be 0
+        $block.Warnings -join ' ' | Should -BeLike '*JSON for NSX is not written*'
+        Test-Path $block.File | Should -BeTrue
+    }
+    It 'changes only the last rules with Block' {
+        $block = Read-Nsx (Invoke-Nsx @{ NsxPolicy = 'Block'; NsxAllowIncomplete = $true }).NsxFiles[0]
+        $block.Rule.Keys | Sort-Object | Should -Be ($core.Rule.Keys | Sort-Object)
+        foreach ($id in $block.Rule.Keys) { $block.Rule[$id].action | Should -Be $(if ($id -like 'last-*') { 'DROP' } else { 'ALLOW' }) }
+    }
+    It 'writes the JSON for Block when the addresses are known' {
+        $path = Join-Path $TestDrive 'nsx-custom.json'
+        $missing = @($nsx.NsxRules | Where-Object { $_.Enabled -and $_.Gaps -like '*TO FILL IN*' } | ForEach-Object { $_.Gaps -split "`n" } | Where-Object { $_ -like 'TO FILL IN*' } | ForEach-Object { $_ -replace '^TO FILL IN: ' } | Select-Object -Unique)
+        $endpoints = @{}; foreach ($name in $missing) { $endpoints[$name] = @{ address = '198.51.100.200' } }
+        @{ endpoints = $endpoints } | ConvertTo-Json -Depth 5 | Set-Content $path
+        $addresses = @{ input_flt_def_vra_virtual_ip = '203.0.113.135'; input_flt_def_auto_sr_ip = '203.0.113.136'; input_flt_def_auto_node_pool_start_ip = '203.0.113.140'; input_flt_def_auto_node_pool_end_ip = '203.0.113.147'
+            input_mgmt_az1_en1_mgmt_cidr = '192.0.2.26/27'; input_mgmt_az1_en2_mgmt_cidr = '192.0.2.27/27' }
+        $block = Invoke-Nsx @{ NsxPolicy = 'Block'; CustomRulesPath = $path } $addresses
+        @($block.NsxRules | Where-Object { $_.Enabled -and $_.Gaps } | ForEach-Object { "$($_.Id): $($_.Gaps)" }) | Should -BeNullOrEmpty
+        $block.NsxFiles.Count | Should -Be 2
+    }
+    It 'gives vCenter its own last rules' {
+        $file = Read-Nsx (Invoke-Nsx @{ NsxVCenter = 'Monitor'; NsxAllowIncomplete = $true; NsxPolicy = 'Block' }).NsxFiles[0]
+        $file.Rule['last-vcenter-to'].action | Should -Be 'ALLOW'; $file.Rule['last-core-to'].action | Should -Be 'DROP'
+        $file.Group['/infra/domains/default/groups/vcf-segmented-vcenter'].expression[0].ip_addresses | Should -Be '192.0.2.11'
+    }
+    It 'keeps the vCenter Servers of two domains apart' {
+        $wld = Invoke-Nsx @{} @{ wld_domain_result = 'Included'; input_wld_nsxt_vip_ip = '203.0.113.80' }
+        $file = Read-Nsx $wld.NsxFiles[0]
+        $file.Group['/infra/domains/default/groups/vcf-vcenter-wld'].expression[0].ip_addresses | Should -Be '203.0.113.71'
+        $file.Rule.Keys | Should -Contain 'sddc-manager-to-vcenter-wld'
+        $file.Rule.Keys | Should -Contain 'sddc-manager-to-vcenter-mgmt'
+    }
+    It 'has a row on the sheet for every rule' {
+        ([xml](Read-Entry $nsx.File 'xl/workbook.xml')).workbook.sheets.sheet.name | Should -Be @('Summary', 'Rules', 'Conditions', 'Endpoints', 'NSX rules')
+        $sheet = [xml](Read-Entry $nsx.File 'xl/worksheets/sheet5.xml')
+        @($sheet.worksheet.sheetData.row).Count | Should -Be ($nsx.NsxRules.Count + 1)
+        $sheet.DocumentElement.InnerText | Should -BeLike '*last-fleet-to*'
+    }
+}
+
 Describe 'The Excel file' {
     It 'has four sheets with well-formed XML and escaped text' {
         $result = Invoke-Overview -Names @{ input_mgmt_vc_ip = '192.0.2.11 <&>' }

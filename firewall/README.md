@@ -30,6 +30,7 @@ The update names the corrections of rules that Broadcom changed or removed.
 
 - SFTP backup of SDDC Manager, NSX Manager, the VCF management services (the fleet components) and VCF Automation. Broadcom has only the rule for vCenter. The address and the port come from the SFTP settings in the workbook.
 - Witness traffic from the hosts to the witness. Broadcom's port list has only the other direction, plus ICMP. TCP 2233 and UDP 12321, 12345 and 23451 are Required. TCP 12443 has the status Check.
+- BGP (TCP 179) and BFD (UDP 3784) between the NSX Edge nodes and the physical switches, for a domain with an Edge cluster.
 - vCenter (902) and SDDC Manager (443 and 902) to the witness. Broadcom has comparable rules for the ESX hosts, but does not name the witness.
 
 Broadcom's list has the vSAN addresses of the hosts in the rules with the witness. With witness traffic separation, the default, `lib\Set-WitnessTraffic.ps1` replaces them with the management addresses when the scripts read the file. With `-SharedWitnessTraffic` the rules have the vSAN addresses. The file keeps Broadcom's own values, so that an update can compare them. A correction of your own still wins.

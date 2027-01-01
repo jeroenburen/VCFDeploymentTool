@@ -7,7 +7,7 @@
 - Values that are not filled in are written as `MISSING: <what> ('<sheet>'!<cell>)` and listed in a report. Nothing is silently guessed.
 - The script never starts a deployment and never stretches a cluster. It only changes something in SDDC Manager when you use `-Commit` (see below).
 
-`New-VcfFirewallOverview.ps1` reads the same workbook and generates an Excel overview of the firewall rules the environment needs. See [Firewall overview](#firewall-overview).
+`New-VcfFirewallOverview.ps1` reads the same workbook and generates an Excel overview of the firewall rules the environment needs. It can also make the rules for micro-segmentation of the management VMs with NSX. See [Firewall overview](#firewall-overview).
 
 `Test-VcfFirewallPorts.ps1` tests from the ESX hosts whether the firewall lets the vSAN and vSAN witness traffic through. See [Firewall port test](#firewall-port-test).
 
@@ -112,6 +112,7 @@ To update the port list or to add your own rules and addresses, see [Update the 
 | Rules | Source, destination, addresses, protocol, ports and purpose. One row per flow, also when several products need it |
 | Conditions | The questions the workbook does not answer, with the rules that depend on them |
 | Endpoints | Every source and destination, with its address and the cell to fill in when it is missing |
+| NSX rules | Only with `-NsxPolicy`. See [Micro-segmentation with NSX](#micro-segmentation-with-nsx) |
 
 Each rule has a status:
 
@@ -121,7 +122,7 @@ Each rule has a status:
 | Check | Applies, but the port or an endpoint is uncertain. The reason is in Remarks |
 | Decide | Applies only if the condition is true, for example "DHCPv4 is used" |
 
-Rules that stay within one subnet do not cross a firewall and are left out; the Summary sheet has the number. A rule is left out only when all its addresses are in one subnet of the workbook. If you filter traffic inside a subnet, for example with vDefend, you need more rules than this overview has.
+Rules that stay within one subnet do not cross a firewall and are left out; the Summary sheet has the number. A rule is left out only when all its addresses are in one subnet of the workbook. To filter traffic inside a subnet too, use [`-NsxPolicy`](#micro-segmentation-with-nsx).
 
 The vSAN witness is also an ESX host. For a stretched cluster the overview has its witness traffic rules and its ESX management rules: vCenter, SDDC Manager, DNS, NTP, management workstations, software depot, syslog, Active Directory and SNMP. Do not forget the firewall of the witness site.
 
@@ -170,6 +171,81 @@ Without internet access, save the list on another computer with `-SavePath .\bro
 Put your own rules, corrections and addresses in `firewall\custom-firewall-rules.json`. An update never changes that file. See [Own rules and corrections](firewall/README.md#own-rules-and-corrections).
 
 > Broadcom's website has no documented API. The script uses the same address as the website, so it can stop working when Broadcom changes the site. The port list then stays as it is.
+
+## Micro-segmentation with NSX
+
+The NSX Distributed Firewall can filter the traffic of the VCF management VMs, also between two VMs in one VLAN. With `-NsxPolicy` the firewall overview gets a sheet `NSX rules`, and the same rules are written as JSON for the NSX Policy API.
+
+```powershell
+# Allow and log everything that no rule describes
+.\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -NsxPolicy Monitor
+
+# Block it
+.\New-VcfFirewallOverview.ps1 -WorkbookPath .\pnp.xlsx -NsxPolicy Block
+```
+
+Only the last rules differ between the two. The rules for the normal firewall stay necessary: NSX does not filter the ESX hosts, and it works only after bring-up.
+
+> The JSON has not been tried on a real NSX Manager yet. Use a test environment first.
+
+### What you need
+
+- A vDefend license. It is not part of VCF. NSX 9.1 also needs a [License Hub](https://knowledge.broadcom.com/external/article/446503/error-this-feature-is-not-supported-with.html) to use it. Add `-IncludeProduct products_vdefend` for its firewall rules.
+- [NSX activated on the distributed port groups](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/design/design-blueprints-for/security-modernization/vdefend-lateral-security/vcf-management-domain-security/planning-and-preparation-for-management-domain-security.html) of the management cluster. In a new VCF environment it is off, and VMs on a VLAN are then not filtered.
+- Addresses for everything the workbook does not have, such as `Management Workstations`. Put them in [`firewall\custom-firewall-rules.json`](firewall/README.md#own-rules-and-corrections). NSX groups need IP addresses, so an NTP server with only a name has to be in there too.
+
+### Which VMs
+
+| VMs | Filtered |
+|---|---|
+| SDDC Manager, VCF Operations and its cloud proxy, VCF Automation, VCF management services, License Server, VCF Operations for Networks, Avi Controller, HCX Manager | Yes, when they are deployed |
+| vCenter | Later, with `-NsxVCenter` |
+| NSX Manager and NSX Edge nodes | Never. NSX excludes them itself |
+
+Log Management and the Identity Broker run on the nodes of the VCF management services. Their traffic can come from any node, so the whole node pool is the source in those rules.
+
+When the workbook deploys VCF Operations and VCF Automation later, on their own port group or NSX segment, there are two files: `-nsx-1-core.json` for after bring-up and `-nsx-2-fleet.json` for after the segment exists. Otherwise there is one file, `-nsx.json`.
+
+### Order of work
+
+1. Make the JSON with `-NsxPolicy Monitor` and send it to the NSX Manager of the **management domain**, also for the VMs of a workload domain.
+2. Remove the management VMs, except vCenter, from the [excluded group that VCF makes](https://techdocs.broadcom.com/us/en/vmware-security-load-balancing/vdefend/design-library-for-vdefend/index/vdefend-firewall-for-small-deployments/vdefend-dfw-without-ssp/deployment/step-4.html) (Security > Distributed Firewall > Settings > User Excluded Groups). VCF 9.1 puts them there, and NSX filters and logs nothing for a VM in that group. Keep vCenter in it.
+3. Look at the log for the tags `vcf-last-core` and `vcf-last-fleet`. Every hit is traffic without a rule. Add a rule to `custom-firewall-rules.json` when it belongs there, and make the JSON again.
+4. When everything is deployed and the log stays empty, send the JSON of `-NsxPolicy Block`.
+5. Do the same for vCenter: first `-NsxPolicy Block -NsxVCenter Monitor`, then remove vCenter from the excluded group, and at the end `-NsxVCenter Block`.
+
+If Block stops something it should not, put the VM back in the excluded group or send the JSON of Monitor again. NSX Manager stays reachable, because NSX does not filter it.
+
+### Send the JSON
+
+It is one request, and you can repeat it: NSX updates the objects with the same ID.
+
+```powershell
+Invoke-RestMethod -Method Patch -Uri https://nsx01.example.com/policy/api/v1/infra -Authentication Basic `
+    -Credential (Get-Credential admin) -ContentType 'application/json' -InFile .\test-m01-nsx-1-core.json   # PowerShell 7
+```
+
+```yaml
+- ansible.builtin.uri:
+    url: https://nsx01.example.com/policy/api/v1/infra
+    method: PATCH
+    user: "{{ nsx_user }}"
+    password: "{{ nsx_password }}"
+    force_basic_auth: true
+    src: test-m01-nsx-1-core.json
+    headers: { Content-Type: application/json }
+```
+
+NSX does not delete a rule that is no longer in the file. Everything the script makes has the tag `micro-segmentation` with the scope `vcf-deployment-tool`, so you can find and remove it.
+
+### Good to know
+
+- The column In JSON says whether a rule is in the file. `Disabled`: the rule depends on a condition; enable it in NSX when that is true. `Partly` and `No`: an address or port is missing, see the column Missing.
+- With Block the JSON is not written while a rule you need misses an address. `-NsxAllowIncomplete` writes it anyway; NSX then blocks that traffic.
+- Traffic between the nodes of one component is allowed on all ports.
+- Rules that are only for the deployment are left out. Use Block after everything is deployed.
+- The rules have IPv4 addresses. For internet addresses such as Broadcom's, give the address of your proxy or allow them yourself.
+- Your own rules between two VMs that are not in the table above are not in the NSX rules.
 
 ## Firewall port test
 
