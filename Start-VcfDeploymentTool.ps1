@@ -18,9 +18,10 @@
     .\Start-VcfDeploymentTool.ps1
 
 .NOTES
-    Version 1.5
+    Version 1.6
 
     Change history:
+      1.6  Firewall overview: rules for micro-segmentation with NSX.
       1.5  Firewall overview: with or without witness traffic separation.
       1.4  Ping and DNS test.
       1.3  The firewall port test asks its own questions.
@@ -45,7 +46,7 @@ $Tasks = @(@(
         Input = { [ordered]@{ Menu = $true } }
     }
     @{
-        Name = 'Firewall overview'; Description = 'Excel file with the firewall rules you need'
+        Name = 'Firewall overview'; Description = 'Excel file with the firewall rules you need, and rules for NSX'
         Script = 'New-VcfFirewallOverview.ps1'
         Input = {
             $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
@@ -55,6 +56,13 @@ $Tasks = @(@(
             if ($products) { $parameters.IncludeProduct = $products }
             Write-Host '  Only for a stretched cluster. y: the hosts reach the vSAN witness from their management address (vmk0). n: from their vSAN address.' -ForegroundColor Gray
             if ((Read-Answer 'Witness traffic separation? Same choice as for the stretch JSON (y/n)' 'y') -match '^n') { $parameters.SharedWitnessTraffic = $true }
+            Write-Host '  Micro-segmentation of the management VMs with NSX needs vDefend. monitor: allow and log other traffic. block: block it.' -ForegroundColor Gray
+            do { $nsx = Read-Answer 'Rules for NSX: none, monitor or block' 'none' } until ($nsx -in 'none', 'monitor', 'block')
+            if ($nsx -ne 'none') {
+                $parameters.NsxPolicy = (Get-Culture).TextInfo.ToTitleCase($nsx.ToLowerInvariant())
+                do { $vcenter = Read-Answer 'vCenter: exclude (stays in the exclusion list of NSX), monitor or block' 'exclude' } until ($vcenter -in 'exclude', 'monitor', 'block')
+                if ($vcenter -ne 'exclude') { $parameters.NsxVCenter = (Get-Culture).TextInfo.ToTitleCase($vcenter.ToLowerInvariant()) }
+            }
             $parameters
         }
     }
