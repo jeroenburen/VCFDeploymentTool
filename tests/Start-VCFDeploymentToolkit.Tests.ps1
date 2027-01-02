@@ -12,7 +12,7 @@ BeforeAll {
         foreach ($a in $Answers) { $AnswerQueue.Enqueue($a) }
         Mock Read-Host { if (-not $AnswerQueue.Count) { throw "Unexpected question: $Prompt" }; $AnswerQueue.Dequeue() }
         Push-Location $Work
-        try { & (Join-Path $Fake 'Start-VcfDeploymentTool.ps1') 6>&1 | Out-String -Width 500 } finally { Pop-Location }
+        try { & (Join-Path $Fake 'Start-VCFDeploymentToolkit.ps1') 6>&1 | Out-String -Width 500 } finally { Pop-Location }
         $AnswerQueue.Count | Should -Be 0 -Because 'every answer should be used'
     }
     function Get-Call { if (Test-Path "$Fake/calls.json") { Get-Content "$Fake/calls.json" | ForEach-Object { $_ | ConvertFrom-Json } } }
@@ -23,7 +23,7 @@ Describe 'Start menu' {
         $Fake = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         $Work = Join-Path $Fake 'work'
         [void](New-Item -ItemType Directory -Path $Work)
-        Copy-Item (Join-Path $Root 'Start-VcfDeploymentTool.ps1') $Fake
+        Copy-Item (Join-Path $Root 'Start-VCFDeploymentToolkit.ps1') $Fake
         [void](New-Item -ItemType Directory -Path (Join-Path $Fake 'lib'))
         # Read-Host instead of single keys, also when the tests run in a real console
         Set-Content (Join-Path (Join-Path $Fake 'lib') 'Read-Path.ps1') ((Get-Content (Join-Path (Join-Path $Root 'lib') 'Read-Path.ps1') -Raw) + "`nfunction Test-KeyInput { `$false }")
@@ -38,6 +38,17 @@ Describe 'Start menu' {
     }
 
     Context 'Choosing a task' {
+        It 'shows the tasks in order' {
+            $screen = Invoke-StartMenu 'q'
+            $names = [regex]::Matches($screen, '(?m)^  (\d\) .+?) +- ') | ForEach-Object { $_.Groups[1].Value }
+            $names | Should -Be @('1) Generate JSON files', '2) Generate firewall rules', '3) Test vSAN firewall ports', '4) Test connectivity and DNS', '5) Update port list')
+        }
+        It 'explains the toolkit once, in lines that fit in a standard console' {
+            $screen = Invoke-StartMenu 'x', 'q'
+            [regex]::Matches($screen, 'VCF Deployment Toolkit').Count | Should -Be 1
+            [regex]::Matches($screen, 'What do you want to do').Count | Should -Be 2
+            $screen -split '\r?\n' | Where-Object { $_.Length -ge 80 } | Should -BeNullOrEmpty
+        }
         It 'quits without starting anything on "<Answer>"' -TestCases @(@{ Answer = 'q' }, @{ Answer = '' }) {
             param($Answer)
             Invoke-StartMenu $Answer | Should -Match 'What do you want to do'
@@ -59,13 +70,13 @@ Describe 'Start menu' {
             (Get-Call).Script | Should -Be @('New-VcfDeploymentSpec.ps1', 'New-VcfFirewallOverview.ps1')
         }
         It 'leaves the questions of the port test to that script' {
-            Invoke-StartMenu '4', 'q' | Should -Not -Match 'Command line for next time'
+            Invoke-StartMenu '3', 'q' | Should -Not -Match 'Command line for next time'
             $call = Get-Call
             $call.Script | Should -Be 'Test-VcfFirewallPorts.ps1'
             $call.PSObject.Properties.Name | Should -Not -Contain 'EsxHost'
         }
-        It 'starts the ping and DNS test' {
-            Invoke-StartMenu '5', 'q' | Should -Not -Match 'Command line for next time'
+        It 'starts the test of connectivity and DNS' {
+            Invoke-StartMenu '4', 'q' | Should -Not -Match 'Command line for next time'
             (Get-Call).Script | Should -Be 'Test-VcfHostConnectivity.ps1'
         }
         It 'leaves out a task whose script is not there' {
@@ -111,7 +122,7 @@ Describe 'Start menu' {
             (Get-Call)[-1].NsxVCenter | Should -Be 'Monitor'
         }
         It 'shows an error of the script and returns to the menu' {
-            Invoke-StartMenu '2', '', '', 'wrong', '', '', 'q' | Should -Match 'Firewall overview stopped: Unknown product'
+            Invoke-StartMenu '2', '', '', 'wrong', '', '', 'q' | Should -Match 'Generate firewall rules stopped: Unknown product'
         }
     }
 
@@ -123,7 +134,7 @@ Describe 'Start menu' {
             @{ Option = '4'; More = @('list.json'); Expected = " -SavePath 'list.json'" }
         ) {
             param($Option, $More, $Expected)
-            $screen = Invoke-StartMenu (@('3', $Option) + $More + 'q')
+            $screen = Invoke-StartMenu (@('5', $Option) + $More + 'q')
             $screen | Should -Match ([regex]::Escape(".\Update-VcfFirewallRules.ps1$Expected") + '\s*\r?\n')
             $call = Get-Call
             $call.WhatIf | Should -Be ($Option -eq '2')

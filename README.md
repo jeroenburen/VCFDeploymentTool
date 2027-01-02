@@ -1,4 +1,4 @@
-# VCF Deployment Tool
+# VCF Deployment Toolkit
 
 `New-VcfDeploymentSpec.ps1` reads a VMware Cloud Foundation 9.1.1 / 9.1.2 Planning and Preparation Workbook and generates the JSON files for the VCF Installer and SDDC Manager.
 
@@ -13,7 +13,15 @@
 
 `Test-VcfHostConnectivity.ps1` tests from every ESX host whether it can ping vCenter and find vCenter, NSX Manager and VCF Operations in DNS. See [Ping and DNS test](#ping-and-dns-test).
 
-`Start-VcfDeploymentTool.ps1` is a menu that asks what you want to do and starts the right script. You can also run each script on its own.
+`Start-VCFDeploymentToolkit.ps1` is a menu that asks what you want to do and starts the right script. You can also run each script on its own.
+
+| Menu | Script |
+|---|---|
+| 1. Generate JSON files | `New-VcfDeploymentSpec.ps1` |
+| 2. Generate firewall rules | `New-VcfFirewallOverview.ps1` |
+| 3. Test vSAN firewall ports | `Test-VcfFirewallPorts.ps1` |
+| 4. Test connectivity and DNS | `Test-VcfHostConnectivity.ps1` |
+| 5. Update port list | `Update-VcfFirewallRules.ps1` |
 
 ## Requirements
 
@@ -23,10 +31,10 @@
 ## Quick start
 
 ```powershell
-.\Start-VcfDeploymentTool.ps1
+.\Start-VCFDeploymentToolkit.ps1
 ```
 
-The menu asks only for the input the chosen task needs, shows the command line for next time and returns to the menu when the task is done. Press Tab to complete a path, and Shift+Tab to go back. To run the scripts without the menu:
+The menu starts with a short explanation. It asks only for the input the chosen task needs, shows the command line for next time and returns to the menu when the task is done. Press Tab to complete a path, and Shift+Tab to go back. To run the scripts without the menu:
 
 ```powershell
 # Guided start for the JSON files only

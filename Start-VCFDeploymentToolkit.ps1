@@ -1,26 +1,27 @@
 <#
 .SYNOPSIS
-    Start menu for the VCF Deployment Tool.
+    Start menu for the VCF Deployment Toolkit.
 
 .DESCRIPTION
     Asks what you want to do, asks for the input that task needs and starts the script for it:
 
-      VCF JSON files      New-VcfDeploymentSpec.ps1 -Menu
-      Firewall overview   New-VcfFirewallOverview.ps1
-      Firewall rules      Update-VcfFirewallRules.ps1
-      Firewall port test  Test-VcfFirewallPorts.ps1, which asks its own questions
-      Ping and DNS test   Test-VcfHostConnectivity.ps1, which asks its own questions
+      Generate JSON files         New-VcfDeploymentSpec.ps1 -Menu
+      Generate firewall rules     New-VcfFirewallOverview.ps1
+      Test vSAN firewall ports    Test-VcfFirewallPorts.ps1, which asks its own questions
+      Test connectivity and DNS   Test-VcfHostConnectivity.ps1, which asks its own questions
+      Update port list            Update-VcfFirewallRules.ps1
 
-    After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
+    It starts with a short explanation of the toolkit. After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
 
 .EXAMPLE
-    .\Start-VcfDeploymentTool.ps1
+    .\Start-VCFDeploymentToolkit.ps1
 
 .NOTES
-    Version 1.6
+    Version 2.0
 
     Change history:
+      2.0  New name: was Start-VcfDeploymentTool.ps1. New names and order of the tasks, and an explanation at the start.
       1.6  Firewall overview: rules for micro-segmentation with NSX.
       1.5  Firewall overview: with or without witness traffic separation.
       1.4  Ping and DNS test.
@@ -41,12 +42,12 @@ param()
 #   Guided   the script asks its own questions and shows its own command line
 $Tasks = @(@(
     @{
-        Name = 'VCF JSON files'; Description = 'for the VCF Installer and SDDC Manager'
+        Name = 'Generate JSON files'; Description = 'for the VCF Installer and SDDC Manager'
         Script = 'New-VcfDeploymentSpec.ps1'; Guided = $true
         Input = { [ordered]@{ Menu = $true } }
     }
     @{
-        Name = 'Firewall overview'; Description = 'Excel file with the firewall rules you need, and rules for NSX'
+        Name = 'Generate firewall rules'; Description = 'Excel overview, and rules for NSX'
         Script = 'New-VcfFirewallOverview.ps1'
         Input = {
             $parameters = [ordered]@{ WorkbookPath = Read-Workbook }
@@ -67,7 +68,17 @@ $Tasks = @(@(
         }
     }
     @{
-        Name = 'Firewall rules'; Description = 'update the port list from Broadcom'
+        Name = 'Test vSAN firewall ports'; Description = 'between the ESX hosts and the vSAN witness'
+        Script = 'Test-VcfFirewallPorts.ps1'; Guided = $true
+        Input = { [ordered]@{} }
+    }
+    @{
+        Name = 'Test connectivity and DNS'; Description = 'ping and name lookup from every ESX host'
+        Script = 'Test-VcfHostConnectivity.ps1'; Guided = $true
+        Input = { [ordered]@{} }
+    }
+    @{
+        Name = 'Update port list'; Description = 'get the current firewall ports from Broadcom'
         Script = 'Update-VcfFirewallRules.ps1'
         Input = {
             Write-Host '  1) Update             - shows the changes and asks before it writes'
@@ -83,23 +94,38 @@ $Tasks = @(@(
             }
         }
     }
-    @{
-        Name = 'Firewall port test'; Description = 'test the vSAN and witness rules between the ESX hosts'
-        Script = 'Test-VcfFirewallPorts.ps1'; Guided = $true
-        Input = { [ordered]@{} }
-    }
-    @{
-        Name = 'Ping and DNS test'; Description = 'test from every ESX host: ping vCenter, look up the appliances'
-        Script = 'Test-VcfHostConnectivity.ps1'; Guided = $true
-        Input = { [ordered]@{} }
-    }
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $PSScriptRoot $_.Script) })
+
+# A short version of README.md, shown once. Keep the lines under 80 characters, so they fit in a standard console.
+Write-Host ''
+Write-Host 'VCF Deployment Toolkit' -ForegroundColor Cyan
+Write-Host @'
+Prepares and checks a VMware Cloud Foundation 9.1 deployment, based on your
+filled-in Planning and Preparation Workbook.
+
+  Before    Generate the JSON files for the VCF Installer and SDDC Manager, and
+            an Excel overview of the firewall rules to request.
+  During    Test from the ESX hosts whether the vSAN ports are open, and
+            whether ping and DNS work.
+
+You need
+  - The workbook for VCF 9.1.1 / 9.1.2 (.xlsx), saved in Excel.
+  - For the two tests: SSH enabled on the ESX hosts, and the module Posh-SSH
+    (Install-Module Posh-SSH -Scope CurrentUser).
+
+Good to know
+  - Results go to the folder vcf-specs, unless you choose another one.
+  - The JSON files can contain plain-text passwords. Delete what you no longer
+    need.
+  - The toolkit never starts a deployment and never stretches a cluster. It
+    asks before it changes anything in SDDC Manager.
+  - Full documentation: README.md
+'@
 
 while ($true) {
     Write-Host ''
-    Write-Host 'VCF Deployment Tool' -ForegroundColor Cyan
-    Write-Host 'What do you want to do?'
-    for ($i = 0; $i -lt $Tasks.Count; $i++) { Write-Host ('  {0}) {1,-18} - {2}' -f ($i + 1), $Tasks[$i].Name, $Tasks[$i].Description) }
+    Write-Host 'What do you want to do?' -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Tasks.Count; $i++) { Write-Host ('  {0}) {1,-25} - {2}' -f ($i + 1), $Tasks[$i].Name, $Tasks[$i].Description) }
     Write-Host '  Q) Quit'
     $choice = Read-Answer 'Choice' 'Q'
     if ($choice -eq 'Q') { return }
