@@ -1,4 +1,4 @@
-# Asks for a path with completion on Tab. Used by the menus of Start-VcfDeploymentTool.ps1 and New-VcfDeploymentSpec.ps1.
+# Asks for a path with completion on Tab. Used by the menus of Start-VCFDeploymentToolkit.ps1 and New-VcfDeploymentSpec.ps1.
 # Read-Host has no completion, and the completion of the PowerShell prompt also offers commands and adds quotes.
 
 function Get-PathCompletion([string]$Text, [string]$Extension) {
