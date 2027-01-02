@@ -29,7 +29,7 @@ Describe 'Start menu' {
         Set-Content (Join-Path (Join-Path $Fake 'lib') 'Read-Path.ps1') ((Get-Content (Join-Path (Join-Path $Root 'lib') 'Read-Path.ps1') -Raw) + "`nfunction Test-KeyInput { `$false }")
         $record = '$PSBoundParameters.Script = $MyInvocation.MyCommand.Name; Add-Content "$PSScriptRoot/calls.json" ($PSBoundParameters | ConvertTo-Json -Compress); "RESULT OBJECT"'
         Copy-Item (Join-Path (Join-Path $Root 'lib') 'Read-Answer.ps1') (Join-Path $Fake 'lib')
-        Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
+        Set-Content (Join-Path $Fake 'New-VcfDeploymentSpec.ps1') "param([switch]`$Menu, [string]`$Task)`n`$PSBoundParameters.Menu = [bool]`$Menu`n$record"
         Set-Content (Join-Path $Fake 'New-VcfFirewallOverview.ps1') "param([string]`$WorkbookPath, [string]`$OutputFolder, [string[]]`$IncludeProduct, [switch]`$SharedWitnessTraffic, [string]`$NsxPolicy, [string]`$NsxVCenter)`n`$PSBoundParameters.SharedWitnessTraffic = [bool]`$SharedWitnessTraffic`nif (`$IncludeProduct -contains 'wrong') { throw 'Unknown product' }`n$record"
         Set-Content (Join-Path $Fake 'Update-VcfFirewallRules.ps1') "param([string]`$InputPath, [string]`$SavePath, [switch]`$WhatIf)`n`$PSBoundParameters.WhatIf = [bool]`$WhatIf`n$record"
         Set-Content (Join-Path $Fake 'Test-VcfFirewallPorts.ps1') "param([string]`$WorkbookPath, [string]`$Domain, [string[]]`$EsxHost, [string]`$WitnessHost, [switch]`$IncludeSameSubnet, [switch]`$PlanOnly)`n`$PSBoundParameters.PlanOnly = [bool]`$PlanOnly; `$PSBoundParameters.IncludeSameSubnet = [bool]`$IncludeSameSubnet`n$record"
@@ -41,7 +41,7 @@ Describe 'Start menu' {
         It 'shows the tasks in order' {
             $screen = Invoke-StartMenu 'q'
             $names = [regex]::Matches($screen, '(?m)^  (\d\) .+?) +- ') | ForEach-Object { $_.Groups[1].Value }
-            $names | Should -Be @('1) Generate JSON files', '2) Generate firewall rules', '3) Test vSAN firewall ports', '4) Test connectivity and DNS', '5) Update port list')
+            $names | Should -Be @('1) Generate bringup JSON', '2) Generate firewall rules', '3) Test vSAN firewall ports', '4) Generate cluster stretch JSON', '5) Test connectivity and DNS', '6) Update port list')
         }
         It 'explains the toolkit once, in lines that fit in a standard console' {
             $screen = Invoke-StartMenu 'x', 'q'
@@ -58,11 +58,23 @@ Describe 'Start menu' {
             Invoke-StartMenu '0', '99', 'x', 'q' | Should -Match 'Choose 1-\d+ or Q'
             Get-Call | Should -BeNullOrEmpty
         }
-        It 'leaves the questions for the JSON files to the menu of that script' {
+        It 'starts the task <Expected> for cluster stretch option "<Option>"' -TestCases @(
+            @{ Option = ''; Expected = 'Commission' }
+            @{ Option = '1'; Expected = 'Commission' }
+            @{ Option = '2'; Expected = 'Stretch' }
+        ) {
+            param($Option, $Expected)
+            [void](Invoke-StartMenu '4', 'x', $Option, 'q')
+            (Get-Call).Script | Should -Be 'New-VcfDeploymentSpec.ps1'
+            (Get-Call).Menu | Should -BeTrue
+            (Get-Call).Task | Should -Be $Expected
+        }
+        It 'leaves the questions for the bringup JSON to the menu of that script' {
             $screen = Invoke-StartMenu '1', 'q'
             $call = Get-Call
             $call.Script | Should -Be 'New-VcfDeploymentSpec.ps1'
             $call.Menu | Should -BeTrue
+            $call.Task | Should -Be 'Installer'
             $screen | Should -Not -Match 'Command line for next time|RESULT OBJECT'
         }
         It 'returns to the menu, so several tasks can follow each other' {
@@ -70,21 +82,23 @@ Describe 'Start menu' {
             (Get-Call).Script | Should -Be @('New-VcfDeploymentSpec.ps1', 'New-VcfFirewallOverview.ps1')
         }
         It 'leaves the questions of the port test to that script' {
-            Invoke-StartMenu '3', 'q' | Should -Not -Match 'Command line for next time'
+            $screen = Invoke-StartMenu '3', 'q'
+            $screen | Should -Not -Match 'Command line for next time'
+            $screen | Should -Match 'Run this test again after the stretch'
             $call = Get-Call
             $call.Script | Should -Be 'Test-VcfFirewallPorts.ps1'
             $call.PSObject.Properties.Name | Should -Not -Contain 'EsxHost'
         }
         It 'starts the test of connectivity and DNS' {
-            Invoke-StartMenu '4', 'q' | Should -Not -Match 'Command line for next time'
+            Invoke-StartMenu '5', 'q' | Should -Not -Match 'Command line for next time'
             (Get-Call).Script | Should -Be 'Test-VcfHostConnectivity.ps1'
         }
         It 'leaves out a task whose script is not there' {
             Remove-Item (Join-Path $Fake 'Update-VcfFirewallRules.ps1'), (Join-Path $Fake 'Test-VcfFirewallPorts.ps1'), (Join-Path $Fake 'Test-VcfHostConnectivity.ps1')
-            Invoke-StartMenu '3', 'q' | Should -Not -Match '3\)'
+            Invoke-StartMenu '4', 'q' | Should -Not -Match '4\)'
             Get-Call | Should -BeNullOrEmpty
             Remove-Item (Join-Path $Fake 'New-VcfFirewallOverview.ps1')
-            Invoke-StartMenu '2', 'q' | Should -Match 'Choose 1-1 or Q'
+            Invoke-StartMenu '3', 'q' | Should -Match 'Choose 1-2 or Q'
         }
     }
 
@@ -134,7 +148,7 @@ Describe 'Start menu' {
             @{ Option = '4'; More = @('list.json'); Expected = " -SavePath 'list.json'" }
         ) {
             param($Option, $More, $Expected)
-            $screen = Invoke-StartMenu (@('5', $Option) + $More + 'q')
+            $screen = Invoke-StartMenu (@('6', $Option) + $More + 'q')
             $screen | Should -Match ([regex]::Escape(".\Update-VcfFirewallRules.ps1$Expected") + '\s*\r?\n')
             $call = Get-Call
             $call.WhatIf | Should -Be ($Option -eq '2')
@@ -148,8 +162,8 @@ Describe 'Start menu' {
             Remove-Item (Join-Path $Work 'pnp.xlsx')
             Copy-Item (Join-Path $Root 'New-VcfDeploymentSpec.ps1') $Fake -Force
             New-TestWorkbook -Path (Join-Path $Work 'pnp.xlsx') -Changes @{}
-            # Workbook, task 1, no connection, transport zone, output folder, overwrite, copies without passwords, run
-            $screen = Invoke-StartMenu '1', '', '1', 'n', '', '', '', '', 'y', 'q'
+            # Workbook, no connection, transport zone, output folder, overwrite, copies without passwords, run
+            $screen = Invoke-StartMenu '1', '', 'n', '', '', '', '', 'y', 'q'
             $screen | Should -Not -Match 'stopped:'
             @(Get-ChildItem (Join-Path $Work 'vcf-specs') -Recurse -Filter '*.json').Count | Should -Be 1
         }
@@ -157,8 +171,8 @@ Describe 'Start menu' {
             Remove-Item (Join-Path $Work 'pnp.xlsx')
             Copy-Item (Join-Path $Root 'New-VcfDeploymentSpec.ps1') $Fake -Force
             New-TestWorkbook -Path (Join-Path $Work 'pnp.xlsx') -Changes @{}
-            # Workbook, task 3, no connection, no separation, output folder, overwrite, copies without passwords, run
-            Invoke-StartMenu '1', '', '3', 'n', 'n', '', '', '', 'y', 'q' | Should -Match "-Task 'Stretch' -Offline -SharedWitnessTraffic"
+            # Stretch, workbook, no connection, no separation, output folder, overwrite, copies without passwords, run
+            Invoke-StartMenu '4', '2', '', 'n', 'n', '', '', '', 'y', 'q' | Should -Match "-Task 'Stretch' -Offline -SharedWitnessTraffic"
             $json = Get-ChildItem (Join-Path $Work 'vcf-specs') -Recurse -Filter '*.json'
             Get-Content $json.FullName -Raw | Should -Match '"witnessTrafficSharedWithVsanTraffic": +true'
         }
