@@ -30,8 +30,12 @@
     unless you use -SharedWitnessTraffic;
     vSAN then uses the 'vsan' port, and so does the test. The witness itself always uses its 'vsan' port.
 
-    The script changes no settings on the hosts and writes no files there. It uses only tools that ESX has. A capture
-    stops by itself, also when the connection is lost. SSH has to be enabled on every host; the script does not do that.
+    The script changes no settings on the hosts and writes no files there, unless you use -TemporaryVsanHost. It uses
+    only tools that ESX has. A capture stops by itself, also when the connection is lost. SSH has to be enabled on every host; the script does not do that.
+
+    Before a cluster is stretched, the hosts of availability zone 2 have no vSAN port to test from. With
+    -TemporaryVsanHost the script makes one on such a host, after you agree, and removes it after the test. Traffic
+    between that host and the witness uses its management port, so that part needs no temporary port.
 
     Needs the module Posh-SSH: Install-Module Posh-SSH -Scope CurrentUser
     Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -73,6 +77,25 @@
     addresses. By default they use their management address (vmk0), as in the VCF design. The test always uses the port
     that vSAN uses; this choice decides which rules and addresses it is compared with.
 
+.PARAMETER TemporaryVsanHost
+    Management address of one ESX host without vSAN, such as a host for availability zone 2 before the stretch. The
+    script makes a temporary vmkernel port there. Best before the host is commissioned, because SDDC Manager expects
+    a host with only its management port. Needs the three parameters below.
+
+.PARAMETER TemporaryVsanAddress
+    A free vSAN address for that port with the length of the subnet, such as 198.51.100.74/26. Use an address that is in
+    the firewall request and that no host has yet, such as the last one of the vSAN pool of availability zone 2.
+
+.PARAMETER TemporaryVsanGateway
+    The gateway of that subnet.
+
+.PARAMETER TemporaryVsanVlan
+    The VLAN of vSAN in that availability zone. 0 is no VLAN.
+
+.PARAMETER TemporaryVsanNic
+    A free network card for the port, such as vmnic2. Only needed when the vSAN VLAN is not on the network card of the
+    management port. The script then makes a temporary switch too.
+
 .PARAMETER ListenSeconds
     How long to listen for normal vSAN traffic before the test. Default: 10.
 
@@ -104,8 +127,15 @@
 
     Tries the script on a cluster in one subnet, without a witness.
 
+.EXAMPLE
+    .\Test-VcfFirewallPorts.ps1 -EsxHost 10.0.0.11 -WitnessHost 10.0.2.11 -TemporaryVsanHost 10.0.1.11 -TemporaryVsanAddress 10.1.1.74/24 -TemporaryVsanGateway 10.1.1.1 -TemporaryVsanVlan 1612
+
+    Before the stretch: tests with a temporary vSAN port on a host for availability zone 2.
+
 .NOTES
-    Version 1.6
+    Version 1.7
+
+    1.7  -TemporaryVsanHost makes a temporary vSAN port on a host without vSAN, to test before the cluster is stretched.
 
     1.6  Expects the traffic to the witness on the management address of the hosts (witness traffic separation).
          -SharedWitnessTraffic for a cluster without that separation.
@@ -129,16 +159,21 @@ param(
     [switch]$AcceptHostKey,
     [switch]$IncludeSameSubnet,
     [switch]$SharedWitnessTraffic,
+    [string]$TemporaryVsanHost,
+    [string]$TemporaryVsanAddress,
+    [string]$TemporaryVsanGateway,
+    [ValidateRange(0, 4094)][Nullable[int]]$TemporaryVsanVlan,
+    [string]$TemporaryVsanNic,
     [ValidateRange(5, 120)][int]$ListenSeconds = 10,
     [string]$OutputFolder = (Join-Path (Get-Location) 'vcf-specs'),
     [string]$CustomRulesPath
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.6'
+$ScriptVersion = '1.7'
 $RoundSeconds = 14   # length of the capture in a test round: 3 to start, about 5 for the tests, the rest is margin
 $ProbeStart = 3
-foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1', 'Esx-Ssh.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
+foreach ($name in 'Read-Path.ps1', 'Read-Answer.ps1', 'Write-Xlsx.ps1', 'Esx-Ssh.ps1', 'Temporary-Port.ps1') { . (Join-Path (Join-Path $PSScriptRoot 'lib') $name) }
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Merge-CustomRules.ps1')
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'Set-WitnessTraffic.ps1')
 
@@ -446,6 +481,18 @@ function Read-TestInput($Bound) {
         if ($witness) { $answers.WitnessHost = $witness }
     }
     if (-not $Bound.ContainsKey('IncludeSameSubnet') -and (& $ask @('Traffic between hosts in the same subnet does not pass the external firewall, so it is normally left out.', 'Choose y to try the script on a cluster in one subnet.') 'Also test within a subnet? (y/n)' 'n') -match '^y') { $answers.IncludeSameSubnet = $true }
+    if (-not @($Bound.Keys -like 'TemporaryVsan*').Count) {
+        $address = & $ask @('Before a cluster is stretched, a host for availability zone 2 has no vSAN port to test from. The script can make a', 'temporary one on one host, and removes it after the test. Best before the host is commissioned.') 'Host without vSAN for a temporary port (Enter = none)'
+        if ($address) {
+            $answers.TemporaryVsanHost = $address
+            $answers.TemporaryVsanAddress = & $ask @('A vSAN address that is in the firewall request and that no host uses yet,', 'such as the last one of the vSAN pool of availability zone 2.') 'Address with the length of the subnet, such as 198.51.100.74/26'
+            $answers.TemporaryVsanGateway = & $ask 'The gateway of that vSAN subnet.' 'Gateway'
+            do { $vlan = & $ask 'The VLAN of vSAN in that availability zone. 0 is no VLAN.' 'VLAN' } until ($vlan -match '^\d{1,4}$' -and [int]$vlan -le 4094)
+            $answers.TemporaryVsanVlan = [int]$vlan
+            $nic = & $ask 'Only when the vSAN VLAN is not on the network card of the management port: a free card, such as vmnic2.' 'Network card (Enter = the one of the management port)'
+            if ($nic) { $answers.TemporaryVsanNic = $nic }
+        }
+    }
     return $answers
 }
 
@@ -496,7 +543,7 @@ if ($askInput) {
     Write-Host '  Nothing has to listen on a port. Every direction is tested separately.'
     Write-Host ''
     Write-Host '  You need   SSH enabled on the hosts and the witness, and an account for it (usually root).'
-    Write-Host '  Safe       It changes no settings. It first shows a plan, and sends nothing until you agree.'
+    Write-Host '  Safe       It changes no settings, unless you ask for a temporary vSAN port. It first shows a plan, and does nothing until you agree.'
     Write-Host '  Result     Colored results on screen and an Excel report with a list for the firewall team.'
     Write-Host '  Help       Get-Help .\Test-VcfFirewallPorts.ps1 -Detailed shows all parameters.'
 }
@@ -514,6 +561,12 @@ if ($askInput) {
 $warnings = New-Object System.Collections.Generic.List[string]
 $nodes = New-Object System.Collections.Generic.List[object]
 $Script:Log = New-Object System.Collections.Generic.List[string]
+
+$temporary = $null
+if ($TemporaryVsanHost -or $TemporaryVsanAddress -or $TemporaryVsanGateway -or $null -ne $TemporaryVsanVlan -or $TemporaryVsanNic) {
+    $temporary = New-TemporaryPortPlan $TemporaryVsanHost $TemporaryVsanAddress $TemporaryVsanGateway $TemporaryVsanVlan $TemporaryVsanNic
+    if ($temporary.EsxHost -eq $WitnessHost) { throw 'The temporary vSAN port is for an ESX host, not for the witness.' }
+}
 
 $d = $Domain.ToLowerInvariant()
 if ($WorkbookPath) {
@@ -579,6 +632,8 @@ else {
     if (-not $rules.Count) { throw 'The port list has no vSAN rules.' }
 }
 
+if ($temporary -and $temporary.EsxHost -notin $EsxHost) { $EsxHost = @($EsxHost) + $temporary.EsxHost }
+
 if (-not (Test-Path -LiteralPath $OutputFolder)) { [void](New-Item -ItemType Directory -Path $OutputFolder) }
 $base = Join-Path (Resolve-Path -LiteralPath $OutputFolder).ProviderPath "$(if ($WorkbookPath) { $d } else { 'vsan' })-firewall-test-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $file = "$base.xlsx"; $i = 1
@@ -610,6 +665,11 @@ try {
             if (-not $read.Usable) { $warnings.Add("$address`: no usable output from '$($InventoryCommands[$name])'. See the log file.") }
         }
         Read-EsxHost $node $output
+        if ($temporary -and $address -eq $temporary.EsxHost) {
+            Set-TemporaryPortPlace $temporary $node $output.Interface
+            # vSAN will use the management port to the witness. That port is there already.
+            if (-not $SharedWitnessTraffic) { foreach ($port in @($node.Ports | Where-Object { $_.Address -eq $address -or $_.Name -eq 'vmk0' } | Select-Object -First 1)) { $port.Types = @('witness') } }
+        }
         if (-not @(Get-TrafficPort $node 'vsan').Count) { $node.Problem = 'No vmkernel port with vSAN traffic.'; $warnings.Add("$($node.Name): no vmkernel port with an IPv4 address carries vSAN traffic, so its vSAN rules are not tested.") }
         if (-not $node.Firewall.Readable) { $warnings.Add("$($node.Name): the settings of the ESX firewall could not be read. A packet that does not arrive then gives Unknown, not Blocked.") }
         foreach ($port in ($node.Ports | Where-Object { $_.Types.Count })) { Write-Host '  OK  ' -ForegroundColor Green -NoNewline; Write-Host ('{0}  {1}  {2}  {3}  MTU {4}' -f $node.Name, $port.Name, $port.Address, ($port.Types -join ', '), $port.Mtu) }
@@ -683,10 +743,35 @@ try {
     $rounds = 1 + ($pairs | Group-Object { $_.Name.Split('|')[0] } | Measure-Object Count -Maximum).Maximum
     Write-Host "  $($tests.Count) tests, at most $([math]::Ceiling(($ListenSeconds + ($rounds - 1) * ($RoundSeconds + 2)) / 60)) minute(s)."
 
+    if ($temporary -and -not $temporary.Node) { throw "$($temporary.EsxHost) could not be reached, so there is no temporary vSAN port. $(@($warnings) -join ' ')" }
+    $testSeconds = $ListenSeconds + ($rounds - 1) * ($RoundSeconds + 2)
+    $uses = $temporary -and @($tests | Where-Object { $temporary.Vmk -in @($_.From, $_.To | Where-Object { $_.Node -eq $temporary.Node } | ForEach-Object { $_.Name }) }).Count
+    if ($uses) {
+        $seconds = 300 + 2 * $testSeconds
+        Write-Host ''
+        Write-Host "  This test changes $($temporary.Node.Name) for a moment:" -ForegroundColor Yellow
+        Write-Host "    Makes    $($temporary.Vmk) with $($temporary.Address), gateway $($temporary.Gateway), VLAN $($temporary.Vlan), MTU $($temporary.Mtu), on $(if ($temporary.OwnSwitch) { "a temporary switch with $($temporary.Nic)" } else { $temporary.Switch })"
+        Write-Host '    Removes  all of it after the test. If the connection is lost, the host does that itself within' "$([math]::Ceiling($seconds / 60)) minutes."
+        Write-Host "    Needs    $($temporary.Address) to be free. The script can check that only in part."
+        if (-not (Test-EsxFirewall $temporary.Node.Firewall 'Outbound' 'TCP' 2233 $temporary.Gateway)) { Write-Host '    Note     The ESX firewall of this host does not let vSAN traffic out yet, so tests from this host can give Unknown.' -ForegroundColor Yellow }
+    }
+    elseif ($temporary) { Write-Host '  No test needs the temporary vSAN port, so it is not made.' -ForegroundColor Yellow }
+
     $run = $tests.Count -gt 0 -and -not $PlanOnly
     if (-not $tests.Count) { Write-Host "  There is nothing to test between these hosts.$(if ($skipped.Count) { ' Use -IncludeSameSubnet to test within a subnet.' })" -ForegroundColor Yellow }
-    elseif ($run -and -not $Force) { $run = (Read-Host 'This is the plan. Capture traffic and send the test packets? (y/N)') -match '^\s*(y|yes)\s*$' }
+    elseif ($run -and -not $Force) { $run = (Read-Host $(if ($uses) { "This is the plan. Make the temporary port on $($temporary.Node.Name), capture traffic and send the test packets? (y/N)" } else { 'This is the plan. Capture traffic and send the test packets? (y/N)' })) -match '^\s*(y|yes)\s*$' }
     if (-not $run) { Write-Host "  Nothing is sent. Log: $logFile"; return [pscustomobject]@{ File = $null; Log = $logFile; Tests = $tests.ToArray(); Hosts = $nodes.ToArray(); Warnings = $warnings.ToArray() } }
+
+    if ($uses) {
+        Write-Host ''
+        Write-Host "Making the temporary port on $($temporary.Node.Name)" -ForegroundColor Cyan
+        foreach ($port in @($nodes | Where-Object { $_ -ne $temporary.Node -and -not $_.IsWitness } | ForEach-Object { Get-TrafficPort $_ 'vsan' })) {
+            $answer = Receive-Remote (Start-Remote $port.Node "vmkping -I $($port.Name) -c 2 -W 1 $($temporary.Address) 2>&1" 30)
+            if ($answer -match '[1-9]\d* packets received') { throw "$($temporary.Address) already answers a ping from $($port.Node.Name), so it is in use. Nothing is made. Choose a free address." }
+        }
+        New-TemporaryPort $temporary $seconds
+        Write-Host '  OK  ' -ForegroundColor Green -NoNewline; Write-Host "$($temporary.Vmk) reaches its gateway $($temporary.Gateway)"
+    }
 
     Write-Host ''
     Write-Host "Listening to normal traffic for $ListenSeconds seconds" -ForegroundColor Cyan
@@ -699,6 +784,11 @@ try {
     while ($true) {
         $open = @($tests | Where-Object { -not $_.Result })
         if (-not $open.Count) { break }
+        if ($uses -and (Get-Date).AddSeconds($RoundSeconds + 45) -gt $temporary.Until) {
+            # The host removes the port soon. Packets would then be lost for another reason than a firewall.
+            foreach ($t in $open) { Set-Result $t 'Unknown' 'Not tested, because the time for the temporary vSAN port is over.' }
+            break
+        }
         $round++
         Write-Host "Test round $round, $($open.Count) tests to go" -ForegroundColor Cyan
         $index = 0
@@ -711,12 +801,14 @@ try {
     }
 }
 finally {
+    if ($temporary) { Remove-TemporaryPort $temporary }
     foreach ($node in $nodes) { if ($node.Connection) { try { [void](Remove-SSHSession -SSHSession $node.Connection) } catch { Write-Verbose "Closing SSH: $($_.Exception.Message)" } } }
     if ($Script:Log.Count) { [IO.File]::WriteAllLines($logFile, $Script:Log.ToArray()) }
 }
 #endregion
 
 #region ---------- Report ----------
+if ($temporary -and $temporary.Created -and -not $temporary.Removed) { $warnings.Add("The temporary port $($temporary.Name) on $($temporary.Node.Name) could not be removed. Check that it is gone: $(Get-TemporaryPortRemoval $temporary.Name $temporary.Switch $temporary.OwnSwitch)") }
 $style = @{ Open = 5; Blocked = 7; Check = 6; Unknown = 6; 'Not tested' = 6 }
 $rank = @{ Blocked = 0; Check = 1; Unknown = 2; Open = 3 }
 $sorted = @($tests | Sort-Object { $rank[$_.Result] }, { $_.RuleStatus -ne 'Required' }, Rule, { $_.From.Node.Name }, { $_.To.Node.Name }, Port)
@@ -745,7 +837,7 @@ $hostRows.Add(@('Host', 'SSH address', 'Role', 'ESX version', 'vmk', 'Address', 
 foreach ($node in $nodes) {
     $role = if ($node.IsWitness) { 'Witness' } else { 'ESX host' }
     if (-not $node.Ports.Count) { $hostRows.Add(@($node.Name, $node.Address, $role, $node.Version, '', '', '', '', '', $node.Problem)) }
-    foreach ($port in $node.Ports) { $hostRows.Add(@($node.Name, $node.Address, $role, $node.Version, $port.Name, $port.Address, $port.Netmask, "$($port.Mtu)", ($port.Types -join ', '), $node.Problem)) }
+    foreach ($port in $node.Ports) { $hostRows.Add(@($node.Name, $node.Address, $role, $node.Version, $port.Name, $port.Address, $port.Netmask, "$($port.Mtu)", "$($port.Types -join ', ')$(if ($temporary -and $node -eq $temporary.Node -and $port.Types.Count) { if ($port.Name -eq $temporary.Vmk) { ' (temporary port)' } else { ' (expected)' } })", $node.Problem)) }
 }
 
 $count = @{}; foreach ($name in $rank.Keys) { $count[$name] = @($tests | Where-Object { $_.Result -eq $name }).Count }
@@ -754,6 +846,7 @@ $summary.Add(@(@{ Text = 'Test of the vSAN firewall rules'; Style = 3 }))
 $summary.Add(@('Workbook', $(if ($WorkbookPath) { Split-Path $WorkbookPath -Leaf } else { 'None' })))
 if ($WorkbookPath) { $summary.Add(@('Domain', $Domain)) }
 $summary.Add(@('Tested', "$(Get-Date -Format 'yyyy-MM-dd HH:mm') (Test-VcfFirewallPorts.ps1 $ScriptVersion)"))
+if ($uses) { $summary.Add(@('Temporary vSAN port', "$($temporary.Vmk) of $($temporary.Node.Name), $($temporary.Address), VLAN $($temporary.Vlan), MTU $($temporary.Mtu). $(if ($temporary.Removed) { 'Removed after the test.' } else { 'NOT removed, see Warnings.' })")) }
 $summary.Add(@('Log with the output of the hosts', (Split-Path $logFile -Leaf)))
 $summary.Add(@())
 $summary.Add(@(, @{ Text = 'Results'; Style = 4 }))

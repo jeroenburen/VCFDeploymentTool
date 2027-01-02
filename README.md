@@ -24,7 +24,7 @@
 | 5. Test connectivity and DNS | `Test-VcfHostConnectivity.ps1` |
 | 6. Update port list | `Update-VcfFirewallRules.ps1` |
 
-The menu follows the order of a deployment. Run step 3 again after the stretch: before that the AZ2 hosts have no vSAN port, so only the traffic between AZ1 and the witness can be tested.
+The menu follows the order of a deployment. Run step 3 again after the stretch: before that the AZ2 hosts have no vSAN port. To test AZ2 before the stretch, use [a temporary vSAN port](#before-the-stretch-a-temporary-vsan-port) on one host.
 
 ## Requirements
 
@@ -300,7 +300,7 @@ The screen shows the result per pair of hosts: green is open, red is blocked, ye
 
 The report is `vcf-specs\<domain>-firewall-test-<date>.xlsx`. The sheet Blocked is ready for the firewall team. The `.log` file with the same name has the output of the hosts, for when a result looks wrong. With a workbook, the rule numbers are those of its firewall overview.
 
-The script changes no settings on the hosts and leaves no files there. It listens to normal vSAN traffic first and sends test packets only for what that does not answer: a connection attempt, a few small UDP packets or a ping.
+The script changes no settings on the hosts and leaves no files there, except with [a temporary vSAN port](#before-the-stretch-a-temporary-vsan-port). It listens to normal vSAN traffic first and sends test packets only for what that does not answer: a connection attempt, a few small UDP packets or a ping.
 
 To try it on a cluster in one subnet, without a witness:
 
@@ -309,6 +309,30 @@ To try it on a cluster in one subnet, without a witness:
 ```
 
 > Tried on ESX 9.0.2 between two hosts in one subnet. Not yet tried against ESX 9.1, a real witness or a cluster behind a firewall.
+
+### Before the stretch: a temporary vSAN port
+
+Before a cluster is stretched, the hosts for availability zone 2 have only a management port. There is no vSAN port to test from. The script can make one on one of those hosts, and removes it after the test:
+
+```powershell
+.\Test-VcfFirewallPorts.ps1 -EsxHost 192.0.2.11 -WitnessHost 203.0.113.11 `
+    -TemporaryVsanHost 192.0.2.21 -TemporaryVsanAddress 198.51.100.74/26 `
+    -TemporaryVsanGateway 198.51.100.65 -TemporaryVsanVlan 1612
+```
+
+Started without parameters, the script asks for these values. `-PlanOnly` shows the plan and changes nothing.
+
+- **When:** after ESX is installed and SSH is on, and before the host is commissioned. SDDC Manager expects a host with only its management port.
+- **Address:** a vSAN address that is in the firewall request and that no host uses, such as the last one of the pool. The script stops when another host gets a ping answer from it, but a firewall can hide that answer.
+- **Network card:** the port is made on the switch of the management port. When vSAN uses other network cards, give a free one with `-TemporaryVsanNic vmnic2`. The script then makes a temporary switch too.
+- **Gateway:** the script first checks that the port finds its gateway. If not, it stops, because a missing VLAN would look like a firewall that blocks everything.
+- **Witness:** traffic between the host and the witness is tested from the management port, as vSAN will do. With `-SharedWitnessTraffic` it uses the temporary port.
+- **Removal:** everything has a name that starts with `vcf-test-` and is removed after the test, also after an error. If the connection is lost, the host removes it itself after some minutes. A restart of the host in that time stops this; then remove it by hand.
+- **Large packets:** the port has the MTU of its switch, usually 1500. Test jumbo frames after the stretch.
+
+The ESX firewall of a host without vSAN possibly does not let vSAN traffic out. Tests from that host then can give Unknown. Tests towards it do not have this problem.
+
+> Only tried with simulated hosts. Try it on a test host first.
 
 Only IPv4 is tested. The ESX management rules and the rules of the appliances are not tested. An address that is translated (NAT) between the hosts gives Blocked.
 

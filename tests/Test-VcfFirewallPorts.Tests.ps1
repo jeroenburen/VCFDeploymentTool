@@ -17,7 +17,7 @@ BeforeAll {
     }
 
     function New-Node([string]$Name, [hashtable[]]$Ports) {
-        @{ Name = $Name; Ports = $Ports; Connections = @(); Listen = @(@('tcp', 2233), @('udp', 12321)); ClosedSets = @(); AllowedIp = 'All'; Garbled = @(); Empty = @(); FailOnce = @() }
+        @{ Name = $Name; Ports = $Ports; Connections = @(); Listen = @(@('tcp', 2233), @('udp', 12321)); ClosedSets = @(); AllowedIp = 'All'; Garbled = @(); Empty = @(); FailOnce = @(); Switches = @(@{ Name = 'vSwitch0'; Uplinks = 'vmnic0'; Groups = [ordered]@{ 'Management Network' = 0 } }); Dvs = ''; Stuck = $false; NoGateway = $false }
     }
     function New-World {
         # The network: which flows are blocked, and what every host is like. Tests change it before the run.
@@ -34,6 +34,7 @@ BeforeAll {
             NcText    = $true    # false: nc gives no useful text
             Traffic   = @()      # normal UDP traffic: source, destination, port
             PathMtu   = 9000
+            InUse     = @()      # addresses of something that is not one of the hosts
             BadLogin  = @(); Offline = @()
             Packets   = New-Object System.Collections.Generic.List[object]
             Commands  = New-Object System.Collections.Generic.List[string]
@@ -72,7 +73,7 @@ BeforeAll {
                 $rows = foreach ($p in $Node.Ports) { '{0,-5}  {1,-12}  {2,-15}  {3,-15}  STATIC        {4,-10}     false' -f $p.Vmk, $p.Ip, $(if ($p.Mask) { $p.Mask } else { '255.255.255.0' }), '192.0.2.255', '192.0.2.1' }
                 return "Name   IPv4 Address  IPv4 Netmask     IPv4 Broadcast   Address Type  Gateway     DHCP DNS`n-----  ------------  ---------------  ---------------  ------------  ----------  --------`n$($rows -join "`n")`nvmk50  169.254.1.1   255.255.0.0      169.254.255.255  STATIC        0.0.0.0        false`n"
             }
-            '^esxcli network ip interface list' { return (@(foreach ($p in $Node.Ports) { "$($p.Vmk)`n   Name: $($p.Vmk)`n   MAC Address: 00:50:56:00:00:01`n   Enabled: true`n   MTU: $($p.Mtu)`n   TSO MSS: 65535`n" }) -join "`n") }
+            '^esxcli network ip interface list' { return (@(foreach ($p in $Node.Ports) { "$($p.Vmk)`n   Name: $($p.Vmk)`n   MAC Address: 00:50:56:00:00:01`n   Enabled: true`n   Portset: $(if ($Node.Dvs) { 'DvsPortset-0' } else { 'vSwitch0' })`n   Portgroup: $(if ($p.Group) { $p.Group } else { 'Management Network' })`n   MTU: $($p.Mtu)`n   TSO MSS: 65535`n" }) -join "`n") }
             '^esxcli network ip connection list' {
                 $own = ($Node.Ports | Where-Object { $_.Types -contains 'vsan' } | Select-Object -First 1).Ip
                 $rows = @(foreach ($l in $Node.Listen) { if ($l[0] -eq 'tcp') { "tcp         0       0  ${own}:$($l[1])                  0.0.0.0:0            LISTEN        2099480  newreno  vsanmgmtd-worke" } else { "udp         0       0  ${own}:$($l[1])                 0.0.0.0:0                          2099480           vsanmgmtd-worke" } })
@@ -90,6 +91,26 @@ BeforeAll {
                 return "Ruleset  Direction  Protocol  Port Type  Port Begin  Port End`n-------  ---------  --------  ---------  ----------  --------`n$($rows -join "`n")`n"
             }
             '^esxcli network firewall ruleset allowedip list' { return "Ruleset  Allowed IP Addresses`n-------  --------------------`nrdt                            $($Node.AllowedIp)`ncmmds                          $($Node.AllowedIp)`n" }
+            '^esxcli network vswitch standard list' { return (@(foreach ($s in $Node.Switches) { "$($s.Name)`n   Name: $($s.Name)`n   Class: cswitch`n   MTU: 1500`n   Uplinks: $($s.Uplinks)`n   Portgroups: $(@($s.Groups.Keys) -join ', ')`n" }) -join "`n") }
+            '^esxcli network vswitch dvs vmware list' { return $Node.Dvs }
+            '^esxcli network nic list' { return "Name    PCI Device    Driver  Admin Status  Link Status  Speed  Duplex  MAC Address         MTU  Description`n------  ------------  ------  ------------  -----------  -----  ------  -----------------  ----  -----------`nvmnic0  0000:03:00.0  nvmxn   Up            Up           25000  Full    00:50:56:00:00:01  1500  Nic`nvmnic2  0000:04:00.0  nvmxn   Up            Up           25000  Full    00:50:56:00:00:02  1500  Nic`nvmnic3  0000:05:00.0  nvmxn   Up            Down             0  Half    00:50:56:00:00:03  1500  Nic`n" }
+            '^esxcli network vswitch standard portgroup list' { return "Name                Virtual Switch  Active Clients  VLAN ID`n------------------  --------------  --------------  -------`n" + (@(foreach ($s in $Node.Switches) { foreach ($g in $s.Groups.Keys) { '{0,-18}  {1,-14}  {2,14}  {3,7}' -f $g, $s.Name, 1, $s.Groups[$g] } }) -join "`n") }
+            '^esxcli network ip neighbor list' { return "Neighbor     Mac Address        Vmknic    Expiry  State  Type`n-----------  -----------------  ------  --------  -----  -------`n192.0.2.1    00:50:56:00:00:99  vmk0    1190 sec         Unknown`n" + $(if (-not $Node.NoGateway) { @(foreach ($p in $Node.Ports) { if ($p.Gateway) { "$($p.Gateway)  00:50:56:00:00:98  $($p.Vmk)    1190 sec         Unknown" } }) -join "`n" }) }
+            '^esxcli network vswitch standard add -v (\S+)$' { $Node.Switches += @{ Name = $Matches[1]; Uplinks = ''; Groups = [ordered]@{} }; return '' }
+            '^esxcli network vswitch standard uplink add -u (\S+) -v (\S+)$' { $nic = $Matches[1]; $name = $Matches[2]; ($Node.Switches | Where-Object { $_.Name -eq $name }).Uplinks = $nic; return '' }
+            "^esxcli network vswitch standard portgroup add -p (\S+) -v '(.+)'$" { $group = $Matches[1]; $name = $Matches[2]; ($Node.Switches | Where-Object { $_.Name -eq $name }).Groups[$group] = 0; return '' }
+            '^esxcli network vswitch standard portgroup set -p (\S+) -v (\d+)$' { foreach ($s in $Node.Switches) { if ($s.Groups.Contains($Matches[1])) { $s.Groups[$Matches[1]] = [int]$Matches[2] } }; return '' }
+            '^esxcli network ip interface add -i (\S+) -p (\S+) -m (\d+)$' { $Node.Ports += @{ Vmk = $Matches[1]; Group = $Matches[2]; Mtu = [int]$Matches[3]; Types = @(); Ip = '0.0.0.0' }; return '' }
+            '^esxcli network ip interface ipv4 set -i (\S+) -t static -I (\S+) -N (\S+) -g (\S+)$' { $m = $Matches; $p = $Node.Ports | Where-Object { $_.Vmk -eq $m[1] }; $p.Ip = $m[2]; $p.Mask = $m[3]; $p.Gateway = $m[4]; return '' }
+            '^esxcli network ip interface remove -p (\S+); esxcli network vswitch standard portgroup remove' {
+                if ($Node.Stuck) { return 'Unable to remove' }
+                $name = $Matches[1]
+                $Node.Ports = @($Node.Ports | Where-Object { $_.Group -ne $name }); foreach ($s in $Node.Switches) { $s.Groups.Remove($name) }
+                if ($Command -match '; esxcli network vswitch standard remove -v (\S+)$') { $own = $Matches[1]; $Node.Switches = @($Node.Switches | Where-Object { $_.Name -ne $own }) }
+                return ''
+            }
+            "^trap '' HUP" { return '' }
+            '^vmkping -I (\S+) -c 2 -W 1 (\S+) 2>&1$' { $there = [bool](Get-SimNode $Matches[2]) -or $w.InUse -contains $Matches[2]; return "2 packets transmitted, $(if ($there) { 2 } else { 0 }) packets received, $(if ($there) { 0 } else { 100 })% packet loss" }
             '^set -f; \(r=\$\(pktcap-uw' {
                 return (@(foreach ($m in [regex]::Matches($Command, 'pktcap-uw --vmk (\S+) --dir 1 --srcip (\S+) --dst(udp)?port (\d+) -c 1 ')) {
                             $ip = ($Node.Ports | Where-Object { $_.Vmk -eq $m.Groups[1].Value }).Ip; $from = $m.Groups[2].Value; $port = $m.Groups[4].Value
@@ -394,6 +415,94 @@ Describe 'Safety' {
     }
 }
 
+Describe 'Temporary vSAN port' {
+    BeforeAll {
+        # Before the stretch: the host in zone 2 has only its management port
+        function New-EarlyWorld { New-World; $n = $World.Nodes['192.0.2.201']; $n.Ports = @($n.Ports[0]); $n.Ports[0].Types = @(); $n.Listen = @(); $n.ClosedSets = @('rdt', 'cmmds') }
+        function Test-Clean { $n = $World.Nodes['192.0.2.201']; @($n.Ports).Count -eq 1 -and @($n.Switches).Count -eq 1 -and @($n.Switches[0].Groups.Keys).Count -eq 1 }
+        $T = '198.51.100.74'
+        $Temp = @{ TemporaryVsanHost = '192.0.2.201'; TemporaryVsanAddress = "$T/26"; TemporaryVsanGateway = '198.51.100.65'; TemporaryVsanVlan = 1612 }
+        $Change = "^esxcli .* (add|set|remove) |^trap '' HUP"
+    }
+    It 'tests both directions, uses the management port to the witness, and removes the port' {
+        New-EarlyWorld
+        $World.Blocked = @("$A>$T TCP 2233")
+        $r = Invoke-PortTest $Temp
+        (Get-Test $r $A $T TCP 2233).Result | Should -Be 'Blocked'
+        (Get-Test $r $A $T TCP 12443).Result | Should -Be 'Open'
+        (Get-Test $r $T $A TCP 2233).Result | Should -Be 'Open'
+        (Get-Test $r $W $MB TCP 2233).Result | Should -Be 'Open'
+        Get-Test $r $W $T TCP 2233 | Should -BeNullOrEmpty
+        $World.Commands -match 'portgroup set -p vcf-test-\w{6} -v 1612$' | Should -Not -BeNullOrEmpty
+        $r.Warnings | Should -BeNullOrEmpty
+        Test-Clean | Should -BeTrue
+        # The host gets its own clean-up before anything is made
+        @($World.Commands -match $Change)[0] | Should -BeLike 'trap*interface remove -p vcf-test-*'
+    }
+    It 'adds the host to the hosts, and shares the witness traffic when you ask for it' {
+        New-EarlyWorld
+        $r = Invoke-PortTest ($Temp + @{ WorkbookPath = $null; EsxHost = '192.0.2.101'; WitnessHost = '203.0.113.200'; SharedWitnessTraffic = $true })
+        $r.Hosts.Count | Should -Be 3
+        (Get-Test $r $W $T TCP 2233).Result | Should -Be 'Open'
+        Test-Clean | Should -BeTrue
+    }
+    It 'changes nothing <When>' -TestCases @(@{ When = 'with -PlanOnly'; More = @{ PlanOnly = $true } }, @{ When = 'when you do not confirm'; More = @{ Force = $false } }) {
+        param($When, $More)
+        New-EarlyWorld
+        Mock Read-Host { '' }
+        $r = Invoke-PortTest ($Temp + $More)
+        Get-Test $r $A $T TCP 2233 | Should -Not -BeNullOrEmpty
+        $World.Commands -match "$Change|vmkping|tcpdump" | Should -BeNullOrEmpty
+    }
+    It 'removes the port and sends no test packets when <What>' -TestCases @(
+        @{ What = 'the gateway is not found'; Set = { $World.Nodes['192.0.2.201'].NoGateway = $true }; Message = '*does not find its gateway*VLAN 1612*' }
+        @{ What = 'ESX refuses a step'; Set = { $World.Nodes['192.0.2.201'].Garbled = @('*ipv4 set*') }; Message = '*could not be made*' }) {
+        param($What, $Set, $Message)
+        New-EarlyWorld
+        . $Set
+        { Invoke-PortTest $Temp } | Should -Throw $Message
+        $World.Commands -match '^esxcli network ip interface add' | Should -Not -BeNullOrEmpty
+        $World.Commands -match 'tcpdump' | Should -BeNullOrEmpty
+        Test-Clean | Should -BeTrue
+    }
+    It 'says so when the port cannot be removed' {
+        New-EarlyWorld
+        $World.Nodes['192.0.2.201'].Stuck = $true
+        $r = Invoke-PortTest $Temp
+        $r.Warnings | Should -BeLike '*could not be removed*esxcli network ip interface remove -p vcf-test-*'
+    }
+    It 'makes nothing when <What>' -TestCases @(
+        @{ What = 'the address is in use'; Set = { $World.InUse = @($T) }; Message = '*already answers a ping*' }
+        @{ What = 'the host has vSAN'; Set = { New-World }; Message = '*already has a vmkernel port for vSAN*' }
+        @{ What = 'the management port is on a distributed switch'; Set = { $World.Nodes['192.0.2.201'].Dvs = 'vds01' }; Message = '*not on a standard switch*' }
+        @{ What = 'an old port is still there'; Set = { $World.Nodes['192.0.2.201'].Switches[0].Groups['vcf-test-abc123'] = 5 }; Message = '*still has the temporary port vcf-test-abc123*' }
+        @{ What = 'the network card is in use'; Nic = 'vmnic0'; Set = { }; Message = '*in use by vSwitch0*' }
+        @{ What = 'a distributed switch uses the network card'; Nic = 'vmnic2'; Set = { $World.Nodes['192.0.2.201'].Dvs = "vds01`n   Uplinks: vmnic1, vmnic2`n" }; Message = '*in use by a distributed switch*' }
+        @{ What = 'the network card has no link'; Nic = 'vmnic3'; Set = { }; Message = '*has no link*' }
+        @{ What = 'the host is offline'; Set = { $World.Offline = @('192.0.2.201') }; Message = '*could not be reached*' }) {
+        param($What, $Nic, $Set, $Message)
+        New-EarlyWorld
+        . $Set
+        $more = if ($Nic) { @{ TemporaryVsanNic = $Nic } } else { @{} }
+        { Invoke-PortTest ($Temp + $more) } | Should -Throw $Message
+        $World.Commands -match $Change | Should -BeNullOrEmpty
+    }
+    It 'uses a temporary switch with another network card' {
+        New-EarlyWorld
+        $r = Invoke-PortTest ($Temp + @{ TemporaryVsanNic = 'vmnic2' })
+        (Get-Test $r $A $T TCP 2233).Result | Should -Be 'Open'
+        $World.Commands -match 'standard uplink add -u vmnic2 -v vcf-test-' | Should -Not -BeNullOrEmpty
+        Test-Clean | Should -BeTrue
+    }
+    It 'refuses wrong input: <Name> <Value>' -TestCases @(@{ Name = 'TemporaryVsanAddress'; Value = '198.51.100.74' }, @{ Name = 'TemporaryVsanAddress'; Value = '198.51.100.64/26' }, @{ Name = 'TemporaryVsanGateway'; Value = '198.51.100.1' }, @{ Name = 'TemporaryVsanHost'; Value = '' }, @{ Name = 'TemporaryVsanNic'; Value = 'vmnic2; reboot' }) {
+        param($Name, $Value)
+        New-EarlyWorld
+        $all = $Temp.Clone(); $all[$Name] = $Value
+        { Invoke-PortTest $all } | Should -Throw
+        $World.Commands.Count | Should -Be 0
+    }
+}
+
 Describe 'Scope' {
     It 'leaves out hosts in one subnet, unless you ask for them' {
         New-World
@@ -468,7 +577,7 @@ Describe 'On screen' {
     }
     It 'explains the test and asks for the hosts' {
         New-World
-        $s = Invoke-Screen '', '192.0.2.101', '', '192.0.2.101, 192.0.2.201', '203.0.113.200', '', 'y'
+        $s = Invoke-Screen '', '192.0.2.101', '', '192.0.2.101, 192.0.2.201', '203.0.113.200', '', '', 'y'
         $s.Text | Should -BeLike '*Tests whether the firewall*You need*needs two hosts, or one host and the witness*'
         $s.Text | Should -BeLike "*Test-VcfFirewallPorts.ps1 *-EsxHost '192.0.2.101', '192.0.2.201' -WitnessHost '203.0.113.200'*"
         $s.Text | Should -Not -BeLike '*Credential*'
@@ -477,12 +586,20 @@ Describe 'On screen' {
     }
     It 'asks for the workbook and shows a command line that gives the same test' {
         New-World
-        $s = Invoke-Screen 'y', $Workbook, '', '', '', 'n'
+        $s = Invoke-Screen 'y', $Workbook, '', '', '', '', 'n'
         $s.Result.File | Should -BeNullOrEmpty
         $s.Text -match '(?m)^  (\.\\Test-VcfFirewallPorts\.ps1 .*)$' | Should -BeTrue
         $s.Result.Tests.Count | Should -Be (Invoke-PortTest @{ PlanOnly = $true }).Tests.Count
         $Matches[1] | Should -BeLike "*-WorkbookPath '*workbook.xlsx'*"
         $s.Text | Should -BeLike '*Nothing is sent*'
+    }
+    It 'asks for a temporary vSAN port and names the change before you agree' {
+        New-World
+        $n = $World.Nodes['192.0.2.201']; $n.Ports = @($n.Ports[0]); $n.Ports[0].Types = @(); $n.ClosedSets = @('rdt')
+        $s = Invoke-Screen '', '192.0.2.101', '203.0.113.200', '', '192.0.2.201', '198.51.100.74/26', '198.51.100.65', '1612', '', 'y'
+        $s.Text | Should -BeLike "*-TemporaryVsanHost '192.0.2.201' -TemporaryVsanAddress '198.51.100.74/26' -TemporaryVsanGateway '198.51.100.65' -TemporaryVsanVlan '1612'*"
+        $s.Text | Should -BeLike '*changes esx-01b.example.com for a moment*vmk1 with 198.51.100.74*VLAN 1612*does not let vSAN traffic out yet*temporary port on esx-01b.example.com is removed*'
+        @($n.Ports).Count | Should -Be 1
     }
     It 'shows red when something is blocked' {
         New-World
