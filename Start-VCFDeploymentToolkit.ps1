@@ -13,7 +13,7 @@
       Update port list                Update-VcfFirewallRules.ps1
 
     The tasks are in the order of a deployment. Run the vSAN port test again after the stretch: the AZ2 hosts have
-    no vSAN port before that.
+    no vSAN port of their own before that. The test can make a temporary one on one of them.
 
     It starts with a short explanation of the toolkit. After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -22,9 +22,10 @@
     .\Start-VCFDeploymentToolkit.ps1
 
 .NOTES
-    Version 2.1
+    Version 2.2
 
     Change history:
+      2.2  The vSAN port test can test AZ2 before the stretch, with a temporary vSAN port.
       2.1  Tasks in the order of a deployment. The bringup JSON and the cluster stretch JSON are separate tasks.
       2.0  New name: was Start-VcfDeploymentTool.ps1. New names and order of the tasks, and an explanation at the start.
       1.6  Firewall overview: rules for micro-segmentation with NSX.
@@ -76,8 +77,8 @@ $Tasks = @(@(
         Name = 'Test vSAN firewall ports'; Description = 'hosts and witness, again after the stretch'
         Script = 'Test-VcfFirewallPorts.ps1'; Guided = $true
         Input = {
-            Write-Host 'Before the stretch the AZ2 hosts have no vSAN port, so only AZ1 and the witness' -ForegroundColor Yellow
-            Write-Host 'can be tested. Run this test again after the stretch.' -ForegroundColor Yellow
+            Write-Host 'Before the stretch the AZ2 hosts have no vSAN port. To test AZ2 already, let the script make' -ForegroundColor Yellow
+            Write-Host 'a temporary one on a host that is not commissioned yet; it asks for that. Run this test again after the stretch.' -ForegroundColor Yellow
             [ordered]@{}
         }
     }
@@ -138,7 +139,7 @@ Good to know
   - The JSON files can contain plain-text passwords. Delete what you no longer
     need.
   - The toolkit never starts a deployment and never stretches a cluster. It
-    asks before it changes anything in SDDC Manager.
+    asks before it changes anything in SDDC Manager or on a host.
   - Full documentation: README.md
 '@
 

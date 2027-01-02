@@ -24,7 +24,7 @@
 | 5. Test connectivity and DNS | `Test-VcfHostConnectivity.ps1` |
 | 6. Update port list | `Update-VcfFirewallRules.ps1` |
 
-The menu follows the order of a deployment. Run step 3 again after the stretch: before that the AZ2 hosts have no vSAN port, so only the traffic between AZ1 and the witness can be tested.
+The menu follows the order of a deployment. Run step 3 again after the stretch: before that the AZ2 hosts have no vSAN port. To test AZ2 before the stretch, use [a temporary vSAN port](#before-the-stretch-a-temporary-vsan-port) on one host.
 
 ## Requirements
 
