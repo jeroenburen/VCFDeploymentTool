@@ -49,7 +49,7 @@
 
 .PARAMETER Menu
     Guided start: asks for the workbook, the task and the options, shows the equivalent command line and
-    runs it.
+    runs it. With -Task it does not ask for the task.
 
 .PARAMETER EsxCredential
     Root credential for the hosts to commission. Default: the user name and password under Commission Hosts on
@@ -169,9 +169,10 @@
     Before bring-up: reads the ESX thumbprints, checks DNS and validates the installer spec.
 
 .NOTES
-    Version 1.5 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
+    Version 1.6 - VCF 9.1.1 / 9.1.2 Planning and Preparation Workbook.
 
     Change history:
+      1.6    -Menu with -Task skips the question for the task.
       1.5    -SharedWitnessTraffic: stretch spec without witness traffic separation. -Menu asks for it.
       1.4.1  JSON files indented with 4 spaces per level, the same on Windows PowerShell 5.1 and PowerShell 7.
       1.4    Hidden sheets are not read. Cells that are found neither by name nor by label are reported, also optional ones.
@@ -231,7 +232,7 @@ param(
     [int]$TimeoutSeconds = 10
 )
 
-$ScriptVersion = '1.5'
+$ScriptVersion = '1.6'
 $Script:Cmdlet = $PSCmdlet
 
 function Show-VcfMenu {
@@ -251,14 +252,17 @@ function Show-VcfMenu {
         $wb = & $askPath 'Workbook (.xlsx)' $(if ($defWb) { $defWb.Name } else { '' }) '.xlsx'
         if (-not $wb -or -not (Test-Path -LiteralPath $wb)) { Write-Host "  Not found: $wb" -ForegroundColor Red; $wb = $null }
     }
-    Write-Host ''
-    Write-Host 'What do you want to do?'
-    Write-Host '  1) Installer spec   - JSON for the VCF Installer (bring-up)'
-    Write-Host '  2) Commission hosts - the AZ2 hosts in SDDC Manager'
-    Write-Host '  3) Stretch spec     - stretch the management cluster'
-    Write-Host '  4) All of the above'
-    $c = ''; while ($c -notmatch '^[1-4]$') { $c = & $ask 'Choice' '1' }
-    $t = @{ '1' = 'Installer'; '2' = 'Commission'; '3' = 'Stretch'; '4' = 'All' }[$c]
+    $t = $Task
+    if (-not $t) {
+        Write-Host ''
+        Write-Host 'What do you want to do?'
+        Write-Host '  1) Installer spec   - JSON for the VCF Installer (bring-up)'
+        Write-Host '  2) Commission hosts - the AZ2 hosts in SDDC Manager'
+        Write-Host '  3) Stretch spec     - stretch the management cluster'
+        Write-Host '  4) All of the above'
+        $c = ''; while ($c -notmatch '^[1-4]$') { $c = & $ask 'Choice' '1' }
+        $t = @{ '1' = 'Installer'; '2' = 'Commission'; '3' = 'Stretch'; '4' = 'All' }[$c]
+    }
     $p = [ordered]@{ WorkbookPath = $wb; Task = $t }
     if (-not (& $yes 'Connect to the environment for lookups and checks?' $true)) { $p.Offline = $true }
     else {

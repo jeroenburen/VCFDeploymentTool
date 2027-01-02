@@ -17,11 +17,14 @@
 
 | Menu | Script |
 |---|---|
-| 1. Generate JSON files | `New-VcfDeploymentSpec.ps1` |
+| 1. Generate bringup JSON | `New-VcfDeploymentSpec.ps1`, task `Installer` |
 | 2. Generate firewall rules | `New-VcfFirewallOverview.ps1` |
 | 3. Test vSAN firewall ports | `Test-VcfFirewallPorts.ps1` |
-| 4. Test connectivity and DNS | `Test-VcfHostConnectivity.ps1` |
-| 5. Update port list | `Update-VcfFirewallRules.ps1` |
+| 4. Generate cluster stretch JSON | `New-VcfDeploymentSpec.ps1`, task `Commission` or `Stretch` |
+| 5. Test connectivity and DNS | `Test-VcfHostConnectivity.ps1` |
+| 6. Update port list | `Update-VcfFirewallRules.ps1` |
+
+The menu follows the order of a deployment. Run step 3 again after the stretch: before that the AZ2 hosts have no vSAN port, so only the traffic between AZ1 and the witness can be tested.
 
 ## Requirements
 

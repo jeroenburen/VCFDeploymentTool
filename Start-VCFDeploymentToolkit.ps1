@@ -5,11 +5,15 @@
 .DESCRIPTION
     Asks what you want to do, asks for the input that task needs and starts the script for it:
 
-      Generate JSON files         New-VcfDeploymentSpec.ps1 -Menu
-      Generate firewall rules     New-VcfFirewallOverview.ps1
-      Test vSAN firewall ports    Test-VcfFirewallPorts.ps1, which asks its own questions
-      Test connectivity and DNS   Test-VcfHostConnectivity.ps1, which asks its own questions
-      Update port list            Update-VcfFirewallRules.ps1
+      Generate bringup JSON           New-VcfDeploymentSpec.ps1 -Menu -Task Installer
+      Generate firewall rules         New-VcfFirewallOverview.ps1
+      Test vSAN firewall ports        Test-VcfFirewallPorts.ps1, which asks its own questions
+      Generate cluster stretch JSON   New-VcfDeploymentSpec.ps1 -Menu -Task Commission or Stretch
+      Test connectivity and DNS       Test-VcfHostConnectivity.ps1, which asks its own questions
+      Update port list                Update-VcfFirewallRules.ps1
+
+    The tasks are in the order of a deployment. Run the vSAN port test again after the stretch: the AZ2 hosts have
+    no vSAN port before that.
 
     It starts with a short explanation of the toolkit. After a task you return to the menu. A task is only shown when its script is in this folder. The menu only fills in parameters: it shows the equivalent command line,
     and every script also works without it. Press Tab to complete a path. Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -18,9 +22,10 @@
     .\Start-VCFDeploymentToolkit.ps1
 
 .NOTES
-    Version 2.0
+    Version 2.1
 
     Change history:
+      2.1  Tasks in the order of a deployment. The bringup JSON and the cluster stretch JSON are separate tasks.
       2.0  New name: was Start-VcfDeploymentTool.ps1. New names and order of the tasks, and an explanation at the start.
       1.6  Firewall overview: rules for micro-segmentation with NSX.
       1.5  Firewall overview: with or without witness traffic separation.
@@ -42,9 +47,9 @@ param()
 #   Guided   the script asks its own questions and shows its own command line
 $Tasks = @(@(
     @{
-        Name = 'Generate JSON files'; Description = 'for the VCF Installer and SDDC Manager'
+        Name = 'Generate bringup JSON'; Description = 'for the VCF Installer'
         Script = 'New-VcfDeploymentSpec.ps1'; Guided = $true
-        Input = { [ordered]@{ Menu = $true } }
+        Input = { [ordered]@{ Menu = $true; Task = 'Installer' } }
     }
     @{
         Name = 'Generate firewall rules'; Description = 'Excel overview, and rules for NSX'
@@ -68,9 +73,23 @@ $Tasks = @(@(
         }
     }
     @{
-        Name = 'Test vSAN firewall ports'; Description = 'between the ESX hosts and the vSAN witness'
+        Name = 'Test vSAN firewall ports'; Description = 'hosts and witness, again after the stretch'
         Script = 'Test-VcfFirewallPorts.ps1'; Guided = $true
-        Input = { [ordered]@{} }
+        Input = {
+            Write-Host 'Before the stretch the AZ2 hosts have no vSAN port, so only AZ1 and the witness' -ForegroundColor Yellow
+            Write-Host 'can be tested. Run this test again after the stretch.' -ForegroundColor Yellow
+            [ordered]@{}
+        }
+    }
+    @{
+        Name = 'Generate cluster stretch JSON'; Description = 'and commission the AZ2 hosts'
+        Script = 'New-VcfDeploymentSpec.ps1'; Guided = $true
+        Input = {
+            Write-Host '  1) Commission hosts - network pool and AZ2 hosts in SDDC Manager, do this first'
+            Write-Host '  2) Stretch JSON     - when the AZ2 hosts are commissioned'
+            do { $choice = Read-Answer 'Choice' '1' } until ($choice -match '^[12]$')
+            [ordered]@{ Menu = $true; Task = $(if ($choice -eq '1') { 'Commission' } else { 'Stretch' }) }
+        }
     }
     @{
         Name = 'Test connectivity and DNS'; Description = 'ping and name lookup from every ESX host'
@@ -78,7 +97,7 @@ $Tasks = @(@(
         Input = { [ordered]@{} }
     }
     @{
-        Name = 'Update port list'; Description = 'get the current firewall ports from Broadcom'
+        Name = 'Update port list'; Description = 'get the current ports from Broadcom'
         Script = 'Update-VcfFirewallRules.ps1'
         Input = {
             Write-Host '  1) Update             - shows the changes and asks before it writes'
@@ -103,10 +122,11 @@ Write-Host @'
 Prepares and checks a VMware Cloud Foundation 9.1 deployment, based on your
 filled-in Planning and Preparation Workbook.
 
-  Before    Generate the JSON files for the VCF Installer and SDDC Manager, and
-            an Excel overview of the firewall rules to request.
-  During    Test from the ESX hosts whether the vSAN ports are open, and
-            whether ping and DNS work.
+The menu follows the order of a deployment:
+  Bring-up  Generate the JSON file for the VCF Installer and an Excel overview
+            of the firewall rules to request. Then test the vSAN ports.
+  Stretch   Commission the AZ2 hosts and generate the JSON file to stretch the
+            cluster. Then test ping and DNS, and the vSAN ports again.
 
 You need
   - The workbook for VCF 9.1.1 / 9.1.2 (.xlsx), saved in Excel.
@@ -125,7 +145,7 @@ Good to know
 while ($true) {
     Write-Host ''
     Write-Host 'What do you want to do?' -ForegroundColor Cyan
-    for ($i = 0; $i -lt $Tasks.Count; $i++) { Write-Host ('  {0}) {1,-25} - {2}' -f ($i + 1), $Tasks[$i].Name, $Tasks[$i].Description) }
+    for ($i = 0; $i -lt $Tasks.Count; $i++) { Write-Host ('  {0}) {1,-29} - {2}' -f ($i + 1), $Tasks[$i].Name, $Tasks[$i].Description) }
     Write-Host '  Q) Quit'
     $choice = Read-Answer 'Choice' 'Q'
     if ($choice -eq 'Q') { return }
